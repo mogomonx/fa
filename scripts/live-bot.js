@@ -230,16 +230,24 @@ function groupMessage(feed, competitionName, g, nameOf = (id) => id) {
   return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}${solvesLine}`.slice(0, 1900);
 }
 
-function recordMessage(feed, item) {
-  const res = item.result;
+// One message per result: a single and an average set in the same round come together.
+function recordMessage(feed, items) {
+  const first = items[0];
+  const res = first.result;
   const person = res.person || {};
   const ce = res.round.competitionEvent;
   const title = ce.competition && ce.competition.name ? `*${escapeMd(ce.competition.name)}*\n` : '';
   const flag = flagEmoji(person.country && person.country.iso2);
   const who = `${flag} **${escapeMd(person.name)}**`.trim();
+  const parts = [...items]
+    .sort((a, b) => (a.type === 'single' ? 0 : 1) - (b.type === 'single' ? 0 : 1))
+    .map(
+      (it) =>
+        `**${formatValue(ce.event.id, it.type, it.attemptResult)}** ${typeLabel(ce.event.id, it.type)} (${tagText(feed.labels, it.tag)})`
+    );
   const solves = formatAttempts(ce.event.id, res.attempts);
   const solvesLine = solves ? `\nSolves: ${solves}` : '';
-  return `${title}${who} · ${escapeMd(ce.event.name)} (${escapeMd(res.round.name)}): **${formatValue(ce.event.id, item.type, item.attemptResult)}** ${typeLabel(ce.event.id, item.type)} (${tagText(feed.labels, item.tag)})${solvesLine}`.slice(0, 1900);
+  return `${title}${who} · ${escapeMd(ce.event.name)} (${escapeMd(res.round.name)}): ${parts.join(' + ')}${solvesLine}`.slice(0, 1900);
 }
 
 // ---------------------------------------------------------------------------
@@ -263,6 +271,8 @@ async function loadPings(feedId, extraFilter) {
 
 // A real run must never post without knowing what was announced; a dry run just carries on.
 async function loadPingsSafe(feedId, extraFilter) {
+  // A dry run with a look-back is for seeing past results again, so what was saved is ignored.
+  if (DRY_RUN && MAX_AGE_OVERRIDE) return [];
   try {
     return await loadPings(feedId, extraFilter);
   } catch (e) {
@@ -595,6 +605,7 @@ async function runRecordsFeed(feed, ctx) {
   const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['NR', 'CR', 'WR']);
   const countries = new Set((feed.countries || []).map((c) => c.toUpperCase()));
+  const worldwideTags = new Set(feed.worldwideTags || []); // these tags are announced whatever the person's country
 
   let r = await live(recordsQuery(true));
   if (!r.data) {
@@ -606,7 +617,9 @@ async function runRecordsFeed(feed, ctx) {
   const wanted = r.data.recentRecords.filter((item) => {
     const person = item.result && item.result.person;
     if (!person || !tags.has(item.tag)) return false;
-    if (countries.size && !(person.country && countries.has(person.country.iso2.toUpperCase()))) return false;
+    if (countries.size && !worldwideTags.has(item.tag) && !(person.country && countries.has(person.country.iso2.toUpperCase()))) {
+      return false;
+    }
     return item.attemptResult > 0;
   });
   console.log(`[${feed.id}] ${wanted.length} matching records in WCA Live's recent list`);
@@ -620,7 +633,7 @@ async function runRecordsFeed(feed, ctx) {
   let silent = 0;
   let held = 0;
   const silentRows = [];
-  const toPost = [];
+  const toPost = new Map(); // result id -> { items, rows }
   for (const item of wanted) {
     const res = item.result;
     const key = keyOf(res.id, item.type, item.attemptResult);
@@ -640,21 +653,27 @@ async function runRecordsFeed(feed, ctx) {
       tag: item.tag,
       posted: false,
     };
-    if (recent) toPost.push({ item, row: { ...row, posted: true } });
-    else silentRows.push(row);
+    if (recent) {
+      if (!toPost.has(String(res.id))) toPost.set(String(res.id), { items: [], rows: [] });
+      const entry = toPost.get(String(res.id));
+      entry.items.push(item);
+      entry.rows.push({ ...row, posted: true });
+    } else {
+      silentRows.push(row);
+    }
   }
 
   await savePings(silentRows);
   silent = silentRows.length;
-  for (const entry of toPost) {
+  for (const entry of toPost.values()) {
     if (posted >= maxPosts) {
       held++;
       continue;
     }
-    const ok = await deliver(ctx, recordMessage(feed, entry.item), []);
+    const ok = await deliver(ctx, recordMessage(feed, entry.items), []);
     if (ok) {
       posted++;
-      await savePings([entry.row]);
+      await savePings(entry.rows);
     } else {
       console.error(`[${feed.id}] could not post a record; it will be retried next run`);
     }
