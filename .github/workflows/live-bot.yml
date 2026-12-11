@@ -1,0 +1,45 @@
+name: Live PR bot
+
+# Started every 15 minutes by Supabase (pg_cron -> trigger_live_poll(), see supabase/live-bot.sql),
+# or by hand from the Actions tab. Tick "dry_run" to see what would be posted without posting or saving anything.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: print what would be posted; send nothing and save nothing"
+        type: boolean
+        default: false
+      competition_ids:
+        description: "Extra WCA Live competition ids to check, comma separated (optional, e.g. 11886)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# One poll at a time; a poll that is still running is never cancelled.
+concurrency:
+  group: live-bot
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check WCA Live and post to Discord
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          DISCORD_WEBHOOKS: ${{ secrets.DISCORD_WEBHOOKS }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          LIVE_COMPETITION_IDS: ${{ inputs.competition_ids }}
+        run: node scripts/live-bot.js
