@@ -35,6 +35,8 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const POST_DELAY_MS = Number(process.env.POST_DELAY_MS !== undefined ? process.env.POST_DELAY_MS : 700);
 const DEFAULT_MAX_AGE_MINUTES = 180;
 const DEFAULT_MAX_POSTS = 40;
+// Dry runs only: look further back than maxAgeMinutes, to see what recent results would look like.
+const MAX_AGE_OVERRIDE = DRY_RUN ? Number(process.env.MAX_AGE_MINUTES) || 0 : 0;
 const ROUND_BATCH = 8;
 const COMPETITION_LIMIT = 300;
 
@@ -164,6 +166,23 @@ function formatValue(eventId, type, v) {
   return formatCentiseconds(v);
 }
 
+// The solves of a round, WCA style: in a five-solve round the best and the worst are in brackets.
+// Attempts with result 0 were not done (or not entered yet) and are left out.
+function formatAttempts(eventId, attempts) {
+  const values = (attempts || []).map((a) => (a && typeof a.result === 'number' ? a.result : 0)).filter((v) => v !== 0);
+  if (!values.length) return '';
+  const shown = values.map((v) => formatValue(eventId, 'single', v));
+  if (values.length === 5) {
+    const valid = values.map((v, i) => [v, i]).filter(([v]) => v > 0);
+    const bestIdx = valid.length ? valid.reduce((a, b) => (b[0] < a[0] ? b : a))[1] : -1;
+    const dnfIdx = values.findIndex((v) => v < 0);
+    const worstIdx = dnfIdx >= 0 ? dnfIdx : valid.length ? valid.reduce((a, b) => (b[0] >= a[0] ? b : a))[1] : -1;
+    if (bestIdx >= 0) shown[bestIdx] = `(${shown[bestIdx]})`;
+    if (worstIdx >= 0 && worstIdx !== bestIdx) shown[worstIdx] = `(${shown[worstIdx]})`;
+  }
+  return shown.join(' ');
+}
+
 function typeLabel(eventId, type) {
   if (type === 'single') return 'Single';
   return MEAN_EVENTS.has(eventId) ? 'Mean' : 'Average';
@@ -194,7 +213,9 @@ function groupMessage(feed, competitionName, g) {
   const discordId = feed.discordIds && feed.discordIds[g.wcaId];
   const mention = discordId ? ` <@${discordId}>` : '';
   const title = competitionName ? `*${escapeMd(competitionName)}*\n` : '';
-  return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}`.slice(0, 1900);
+  const solves = formatAttempts(g.round.eventId, g.attempts);
+  const solvesLine = solves ? `\nSolves: ${solves}` : '';
+  return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}${solvesLine}`.slice(0, 1900);
 }
 
 function recordMessage(feed, item) {
@@ -204,7 +225,9 @@ function recordMessage(feed, item) {
   const title = ce.competition && ce.competition.name ? `*${escapeMd(ce.competition.name)}*\n` : '';
   const flag = flagEmoji(person.country && person.country.iso2);
   const who = `${flag} **${escapeMd(person.name)}**`.trim();
-  return `${title}${who} · ${escapeMd(ce.event.name)} (${escapeMd(res.round.name)}): **${formatValue(ce.event.id, item.type, item.attemptResult)}** ${typeLabel(ce.event.id, item.type)} (${tagText(feed.labels, item.tag)})`.slice(0, 1900);
+  const solves = formatAttempts(ce.event.id, res.attempts);
+  const solvesLine = solves ? `\nSolves: ${solves}` : '';
+  return `${title}${who} · ${escapeMd(ce.event.name)} (${escapeMd(res.round.name)}): **${formatValue(ce.event.id, item.type, item.attemptResult)}** ${typeLabel(ce.event.id, item.type)} (${tagText(feed.labels, item.tag)})${solvesLine}`.slice(0, 1900);
 }
 
 // ---------------------------------------------------------------------------
@@ -317,7 +340,7 @@ async function loadRoundResults(rounds) {
     const body = chunk
       .map(
         (rd, j) =>
-          `r${j}: round(id:"${rd.id}") { id results { id enteredAt best average singleRecordTag averageRecordTag person { wcaId name } } }`
+          `r${j}: round(id:"${rd.id}") { id results { id enteredAt best average singleRecordTag averageRecordTag attempts { result } person { wcaId name } } }`
       )
       .join(' ');
     const r = await live(`{ ${body} }`);
@@ -353,7 +376,7 @@ async function loadMembers(slugs) {
 // ---------------------------------------------------------------------------
 
 async function runGroupFeed(feed, ctx) {
-  const maxAgeMs = (feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
+  const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
 
@@ -435,6 +458,7 @@ async function runGroupFeed(feed, ctx) {
               round,
               wcaId,
               name: members.get(wcaId) || (res.person && res.person.name) || wcaId,
+              attempts: res.attempts,
               entries: [],
               rows: [],
             });
@@ -463,15 +487,17 @@ async function runGroupFeed(feed, ctx) {
       }
     }
   }
-  console.log(`[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, saved ${silent} silently, held back ${held}`);
+  console.log(
+    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
+  );
 }
 
 const recordsQuery = (withCompetition) =>
-  `{ recentRecords { tag type attemptResult result { id enteredAt person { wcaId name country { iso2 } } ` +
+  `{ recentRecords { tag type attemptResult result { id enteredAt attempts { result } person { wcaId name country { iso2 } } ` +
   `round { id name competitionEvent { ${withCompetition ? 'competition { name } ' : ''}event { id name } } } } } }`;
 
 async function runRecordsFeed(feed, ctx) {
-  const maxAgeMs = (feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
+  const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['NR', 'CR', 'WR']);
   const countries = new Set((feed.countries || []).map((c) => c.toUpperCase()));
@@ -539,7 +565,9 @@ async function runRecordsFeed(feed, ctx) {
       console.error(`[${feed.id}] could not post a record; it will be retried next run`);
     }
   }
-  console.log(`[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, saved ${silent} silently, held back ${held}`);
+  console.log(
+    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -589,4 +617,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, formatValue, formatMultiBlind, escapeMd };
+module.exports = { main, formatValue, formatMultiBlind, formatAttempts, escapeMd };
