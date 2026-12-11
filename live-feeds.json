@@ -6,6 +6,7 @@
       "lists": ["fa"],
       "tags": ["PR", "NR", "CR", "WR"],
       "groupRecords": true,
+      "mentionRoleId": "",
       "maxAgeMinutes": 180,
       "maxPostsPerRun": 40,
       "discordIds": {},
@@ -17,6 +18,7 @@
       "countries": ["AU", "NZ", "FJ", "PG", "SB", "VU", "NC", "PF", "WS", "TO", "KI", "FM", "MH", "PW", "NR", "TV", "CK", "NU", "GU", "MP", "AS"],
       "tags": ["NR", "CR", "WR"],
       "labels": { "CR": "OCR" },
+      "mentionRoleId": "",
       "maxAgeMinutes": 180,
       "maxPostsPerRun": 40,
       "enabled": true
