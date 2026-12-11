@@ -13,6 +13,10 @@ on:
         description: "Extra WCA Live competition ids to check, comma separated (optional, e.g. 11886)"
         type: string
         default: ""
+      max_age_minutes:
+        description: "Dry run only: look back this many minutes instead of the usual 180 (e.g. 1440 for a day). Ignored on real runs."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -42,4 +46,5 @@ jobs:
           DISCORD_WEBHOOKS: ${{ secrets.DISCORD_WEBHOOKS }}
           DRY_RUN: ${{ inputs.dry_run }}
           LIVE_COMPETITION_IDS: ${{ inputs.competition_ids }}
+          MAX_AGE_MINUTES: ${{ inputs.max_age_minutes }}
         run: node scripts/live-bot.js
