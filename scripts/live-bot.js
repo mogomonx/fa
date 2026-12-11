@@ -21,6 +21,8 @@
  *     results are saved silently, so the first run, or a run after downtime, never floods the channel.
  *   - Group feeds only announce a result that beats what was already announced for that person, event and
  *     single/average at that competition, whatever the tag means exactly.
+ *   - Group feeds mark an FA record ("FaR", groupRecords: true): a result better than the best official result of
+ *     everyone on the list (WCA API) and than anything already announced for the list at that competition.
  *   - Nothing is saved as announced unless Discord accepted the message, so a failure is retried next run.
  */
 
@@ -205,10 +207,20 @@ function tagText(labels, tag) {
   return tag === 'PR' ? label : `**${label}**`;
 }
 
-function groupMessage(feed, competitionName, g) {
+// " · **FaR**; was 32.10 by Gemma Tolhurst" (nothing when it is not an FA record)
+function farNote(eventId, type, far, nameOf) {
+  if (!far) return '';
+  const previous = far.previous
+    ? `${far.tie ? ' with' : '; was'} ${formatValue(eventId, type, far.previous.value)} by ${escapeMd(nameOf(far.previous.wcaId))}`
+    : '';
+  return ` · **${far.tie ? 'ties FaR' : 'FaR'}**${previous}`;
+}
+
+function groupMessage(feed, competitionName, g, nameOf = (id) => id) {
   const parts = g.entries.map(
     (e) =>
-      `**${formatValue(g.round.eventId, e.type, e.value)}** ${typeLabel(g.round.eventId, e.type)} (${tagText(feed.labels, e.tag)})`
+      `**${formatValue(g.round.eventId, e.type, e.value)}** ${typeLabel(g.round.eventId, e.type)} ` +
+      `(${tagText(feed.labels, e.tag)}${farNote(g.round.eventId, e.type, e.far, nameOf)})`
   );
   const discordId = feed.discordIds && feed.discordIds[g.wcaId];
   const mention = discordId ? ` <@${discordId}>` : '';
@@ -371,6 +383,44 @@ async function loadMembers(slugs) {
   return members;
 }
 
+// Official bests of everyone on the list from the WCA API (as of the last results upload, so they do not
+// include a competition that is still running). If anyone cannot be read, `complete` is false and no FaR is claimed.
+async function loadOfficialBests(wcaIds) {
+  const bests = new Map(); // "eventId|type" -> { value, wcaId }
+  const names = new Map();
+  let complete = true;
+  for (const wcaId of wcaIds) {
+    try {
+      const res = await request(
+        `https://www.worldcubeassociation.org/api/v0/persons/${encodeURIComponent(wcaId)}`,
+        { headers: { accept: 'application/json', 'user-agent': 'fa-live-bot' } },
+        `WCA API ${wcaId}`
+      );
+      if (!res.ok) {
+        complete = false;
+        console.warn(`WCA API: could not read ${wcaId} (HTTP ${res.status})`);
+        continue;
+      }
+      const data = await res.json();
+      if (data.person && data.person.name) names.set(wcaId, data.person.name);
+      for (const [eventId, rec] of Object.entries(data.personal_records || {})) {
+        for (const type of ['single', 'average']) {
+          const value = rec && rec[type] && rec[type].best;
+          if (!(value > 0)) continue;
+          const key = `${eventId}|${type}`;
+          const current = bests.get(key);
+          if (!current || value < current.value) bests.set(key, { value, wcaId });
+        }
+      }
+    } catch (e) {
+      complete = false;
+      console.warn(`WCA API: could not read ${wcaId} (${e.message})`);
+    }
+    await sleep(400);
+  }
+  return { bests, names, complete };
+}
+
 // ---------------------------------------------------------------------------
 // Feeds
 // ---------------------------------------------------------------------------
@@ -379,6 +429,8 @@ async function runGroupFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
+  const wantFar = feed.groupRecords !== false;
+  let official = null; // official bests of the list, read once per run and only when something is to be posted
 
   const members = await loadMembers(feed.lists || []);
   console.log(`[${feed.id}] tracking ${members.size} people`);
@@ -416,7 +468,7 @@ async function runGroupFeed(feed, ctx) {
 
     const resultsByRound = await loadRoundResults(detail.rounds);
     const silentRows = [];
-    const groups = new Map();
+    const candidates = [];
     for (const round of detail.rounds) {
       for (const res of resultsByRound.get(round.id) || []) {
         const wcaId = res.person && res.person.wcaId ? res.person.wcaId.toUpperCase() : null;
@@ -448,37 +500,75 @@ async function runGroupFeed(feed, ctx) {
             tag,
             posted: false,
           };
-          if (!(improves && recent)) {
-            silentRows.push(row);
-            continue;
-          }
-          const gkey = `${round.id}|${wcaId}`;
-          if (!groups.has(gkey)) {
-            groups.set(gkey, {
-              round,
-              wcaId,
-              name: members.get(wcaId) || (res.person && res.person.name) || wcaId,
-              attempts: res.attempts,
-              entries: [],
-              rows: [],
-            });
-          }
-          const g = groups.get(gkey);
-          g.entries.push({ type, value, tag });
-          g.rows.push({ ...row, posted: true });
+          if (!(improves && recent)) silentRows.push(row);
+          candidates.push({
+            round,
+            wcaId,
+            name: members.get(wcaId) || (res.person && res.person.name) || wcaId,
+            attempts: res.attempts,
+            type,
+            value,
+            tag,
+            row,
+            post: improves && recent,
+            enteredMs: Number.isNaN(entered) ? 0 : entered,
+            far: null,
+          });
         }
       }
     }
 
+    // FaR: better than the best of everyone on the list. Judged in the order the results were entered, starting
+    // from the official bests (WCA API) and what was already saved for this competition.
+    if (wantFar && candidates.some((c) => c.post)) {
+      official = official || (await loadOfficialBests([...members.keys()]));
+      if (official.complete) {
+        const groupBest = new Map(official.bests);
+        for (const r of existing) {
+          if (!r.wca_id) continue;
+          const k = `${r.event_id}|${r.type}`;
+          const cur = groupBest.get(k);
+          if (!cur || r.value < cur.value) groupBest.set(k, { value: r.value, wcaId: r.wca_id });
+        }
+        for (const c of [...candidates].sort((a, b) => a.enteredMs - b.enteredMs)) {
+          const k = `${c.round.eventId}|${c.type}`;
+          const cur = groupBest.get(k);
+          if (c.post) {
+            if (!cur || c.value < cur.value) c.far = { previous: cur || null };
+            else if (c.value === cur.value && cur.wcaId !== c.wcaId) c.far = { tie: true, previous: cur };
+          }
+          if (!cur || c.value < cur.value) groupBest.set(k, { value: c.value, wcaId: c.wcaId });
+        }
+      } else {
+        console.warn(`[${feed.id}] could not read everyone's official bests, so this run does not mention FaR`);
+      }
+    }
+
+    const competitorNames = new Map(detail.competitors.filter((c) => c.wcaId).map((c) => [c.wcaId.toUpperCase(), c.name]));
+    const nameOf = (id) => members.get(id) || (official && official.names.get(id)) || competitorNames.get(id) || id;
+
+    const groups = new Map();
+    for (const c of candidates) {
+      if (!c.post) continue;
+      const gkey = `${c.round.id}|${c.wcaId}`;
+      if (!groups.has(gkey)) {
+        groups.set(gkey, { round: c.round, wcaId: c.wcaId, name: c.name, attempts: c.attempts, at: c.enteredMs, entries: [], rows: [] });
+      }
+      const g = groups.get(gkey);
+      g.at = Math.min(g.at, c.enteredMs);
+      g.entries.push({ type: c.type, value: c.value, tag: c.tag, far: c.far });
+      g.rows.push({ ...c.row, posted: true });
+    }
+
     await savePings(silentRows);
     silent += silentRows.length;
-    for (const g of groups.values()) {
+    for (const g of [...groups.values()].sort((a, b) => a.at - b.at)) {
       if (posted >= maxPosts) {
         held++;
         continue;
       }
       const discordId = feed.discordIds && feed.discordIds[g.wcaId];
-      const ok = await deliver(ctx, groupMessage(feed, detail.name, g), discordId ? [String(discordId)] : []);
+      const ok = await deliver(ctx, groupMessage(feed, detail.name, g, nameOf), discordId ? [String(discordId)] : []);
       if (ok) {
         posted++;
         await savePings(g.rows);
