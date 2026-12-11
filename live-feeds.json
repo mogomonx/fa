@@ -1,0 +1,24 @@
+{
+  "feeds": [
+    {
+      "id": "fa",
+      "type": "group",
+      "lists": ["fa"],
+      "tags": ["PR", "NR", "CR", "WR"],
+      "maxAgeMinutes": 180,
+      "maxPostsPerRun": 40,
+      "discordIds": {},
+      "enabled": true
+    },
+    {
+      "id": "oceania",
+      "type": "records",
+      "countries": ["AU", "NZ", "FJ", "PG", "SB", "VU", "NC", "PF", "WS", "TO", "KI", "FM", "MH", "PW", "NR", "TV", "CK", "NU", "GU", "MP", "AS"],
+      "tags": ["NR", "CR", "WR"],
+      "labels": { "CR": "OCR" },
+      "maxAgeMinutes": 180,
+      "maxPostsPerRun": 40,
+      "enabled": true
+    }
+  ]
+}
