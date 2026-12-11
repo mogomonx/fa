@@ -1,0 +1,592 @@
+#!/usr/bin/env node
+'use strict';
+
+/*
+ * WCA Live -> Discord pings.
+ *
+ * Started by .github/workflows/live-bot.yml (every 15 minutes by Supabase pg_cron, or by hand).
+ * The feeds are defined in live-feeds.json:
+ *   - "group":   PRs and records of the people on one or more lists (FA), at competitions in progress
+ *   - "records": NR / CR / WR from all of WCA Live, filtered to some countries (Oceania)
+ * What has already been announced is kept in the Supabase table live_pings (supabase/live-bot.sql).
+ *
+ * Environment:
+ *   SUPABASE_URL, SUPABASE_SERVICE_KEY   repository secrets (already used by the other workflows)
+ *   DISCORD_WEBHOOKS                     JSON: {"fa": "<webhook url>", "oceania": "<webhook url>"}
+ *   DRY_RUN=true (or --dry-run)          print what would be posted; send nothing, save nothing
+ *   LIVE_COMPETITION_IDS="11886,11900"   extra WCA Live competition ids to check (optional)
+ *
+ * Rules that keep it quiet and safe:
+ *   - A result is only announced if it was entered in the last maxAgeMinutes (default 180). Older tagged
+ *     results are saved silently, so the first run, or a run after downtime, never floods the channel.
+ *   - Group feeds only announce a result that beats what was already announced for that person, event and
+ *     single/average at that competition, whatever the tag means exactly.
+ *   - Nothing is saved as announced unless Discord accepted the message, so a failure is retried next run.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const LIVE_API = 'https://live.worldcubeassociation.org/api';
+const DRY_RUN = process.argv.includes('--dry-run') || String(process.env.DRY_RUN || '').toLowerCase() === 'true';
+const FEEDS_FILE = process.env.FEEDS_FILE || path.join(__dirname, '..', 'live-feeds.json');
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+const POST_DELAY_MS = Number(process.env.POST_DELAY_MS !== undefined ? process.env.POST_DELAY_MS : 700);
+const DEFAULT_MAX_AGE_MINUTES = 180;
+const DEFAULT_MAX_POSTS = 40;
+const ROUND_BATCH = 8;
+const COMPETITION_LIMIT = 300;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const detailCache = new Map();
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+// Retries network errors, 429 and 5xx; returns any other response (including 4xx) to the caller.
+async function request(url, options, label) {
+  let lastError = new Error(`${label}: failed`);
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.status === 429 || res.status >= 500) {
+        lastError = new Error(`${label}: HTTP ${res.status}`);
+        const wait = Math.min(Number(res.headers.get('retry-after')) || attempt * 3, 30);
+        await sleep(wait * 1000);
+        continue;
+      }
+      return res;
+    } catch (e) {
+      lastError = new Error(`${label}: ${e.message}`);
+      await sleep(attempt * 3000);
+    }
+  }
+  throw lastError;
+}
+
+// GraphQL errors come back as JSON (often with HTTP 400), so parse and return them instead of throwing.
+async function live(query) {
+  const res = await request(
+    LIVE_API,
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) },
+    'WCA Live'
+  );
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(`WCA Live: HTTP ${res.status}, not JSON: ${text.slice(0, 120)}`);
+  }
+}
+
+async function sb(method, pathAndQuery, body, extraHeaders) {
+  if (!SUPABASE_URL || !SERVICE_KEY) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_KEY are required');
+  const headers = { apikey: SERVICE_KEY, 'content-type': 'application/json', ...(extraHeaders || {}) };
+  if (SERVICE_KEY.startsWith('eyJ')) headers.authorization = `Bearer ${SERVICE_KEY}`;
+  const label = `Supabase ${method} ${pathAndQuery.split('?')[0]}`;
+  const res = await request(
+    SUPABASE_URL + pathAndQuery,
+    { method, headers, body: body === undefined ? undefined : JSON.stringify(body) },
+    label
+  );
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${label}: HTTP ${res.status} ${text.slice(0, 200)}`);
+  return text ? JSON.parse(text) : null;
+}
+
+async function postDiscord(url, payload) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      await sleep(attempt * 2000);
+      continue;
+    }
+    if (res.ok) return true;
+    if (res.status === 429) {
+      const info = await res.json().catch(() => ({}));
+      await sleep((Number(info.retry_after) || 1) * 1000 + 250);
+      continue;
+    }
+    if (res.status >= 500) {
+      await sleep(attempt * 2000);
+      continue;
+    }
+    const text = await res.text().catch(() => '');
+    console.error(`Discord rejected the message (HTTP ${res.status}): ${text.slice(0, 200)}`);
+    return false;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const MEAN_EVENTS = new Set(['333bf', '444bf', '555bf', '666', '777', '333fm']);
+
+function formatCentiseconds(cs) {
+  const total = Math.round(cs);
+  const cc = pad2(total % 100);
+  const secs = Math.floor(total / 100);
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}:${pad2(m)}:${pad2(s)}.${cc}`;
+  if (m > 0) return `${m}:${pad2(s)}.${cc}`;
+  return `${s}.${cc}`;
+}
+
+// WCA encoding 0DDTTTTTMM: DD = 99 - (solved - missed), TTTTT = seconds, MM = missed.
+function formatMultiBlind(v) {
+  const missed = v % 100;
+  const seconds = Math.floor(v / 100) % 100000;
+  const dd = Math.floor(v / 10000000) % 100;
+  const solved = 99 - dd + missed;
+  const attempted = solved + missed;
+  const time = seconds === 99999 ? '?' : `${Math.floor(seconds / 60)}:${pad2(seconds % 60)}`;
+  return `${solved}/${attempted} ${time}`;
+}
+
+function formatValue(eventId, type, v) {
+  if (v === -1) return 'DNF';
+  if (v === -2) return 'DNS';
+  if (eventId === '333mbf') return formatMultiBlind(v);
+  if (eventId === '333fm') return type === 'average' ? (v / 100).toFixed(2) : String(v);
+  return formatCentiseconds(v);
+}
+
+function typeLabel(eventId, type) {
+  if (type === 'single') return 'Single';
+  return MEAN_EVENTS.has(eventId) ? 'Mean' : 'Average';
+}
+
+// Names are typed by strangers: no mentions, no accidental markdown.
+function escapeMd(text) {
+  return String(text == null ? '' : text)
+    .replace(/@/g, '@\u200b')
+    .replace(/([\\*_~`|>])/g, '\\$1');
+}
+
+function flagEmoji(iso2) {
+  if (!iso2 || !/^[A-Za-z]{2}$/.test(iso2)) return '';
+  return String.fromCodePoint(...[...iso2.toUpperCase()].map((ch) => 127397 + ch.charCodeAt(0)));
+}
+
+function tagText(labels, tag) {
+  const label = (labels && labels[tag]) || tag;
+  return tag === 'PR' ? label : `**${label}**`;
+}
+
+function groupMessage(feed, competitionName, g) {
+  const parts = g.entries.map(
+    (e) =>
+      `**${formatValue(g.round.eventId, e.type, e.value)}** ${typeLabel(g.round.eventId, e.type)} (${tagText(feed.labels, e.tag)})`
+  );
+  const discordId = feed.discordIds && feed.discordIds[g.wcaId];
+  const mention = discordId ? ` <@${discordId}>` : '';
+  const title = competitionName ? `*${escapeMd(competitionName)}*\n` : '';
+  return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}`.slice(0, 1900);
+}
+
+function recordMessage(feed, item) {
+  const res = item.result;
+  const person = res.person || {};
+  const ce = res.round.competitionEvent;
+  const title = ce.competition && ce.competition.name ? `*${escapeMd(ce.competition.name)}*\n` : '';
+  const flag = flagEmoji(person.country && person.country.iso2);
+  const who = `${flag} **${escapeMd(person.name)}**`.trim();
+  return `${title}${who} · ${escapeMd(ce.event.name)} (${escapeMd(res.round.name)}): **${formatValue(ce.event.id, item.type, item.attemptResult)}** ${typeLabel(ce.event.id, item.type)} (${tagText(feed.labels, item.tag)})`.slice(0, 1900);
+}
+
+// ---------------------------------------------------------------------------
+// The "already announced" table (live_pings)
+// ---------------------------------------------------------------------------
+
+const keyOf = (resultId, type, value) => `${resultId}|${type}|${value}`;
+
+async function loadPings(feedId, extraFilter) {
+  const rows = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await sb(
+      'GET',
+      `/rest/v1/live_pings?feed=eq.${encodeURIComponent(feedId)}${extraFilter}` +
+        `&select=result_id,type,value,wca_id,event_id&order=result_id,type,value&limit=1000&offset=${offset}`
+    );
+    rows.push(...page);
+    if (page.length < 1000) return rows;
+  }
+}
+
+// A real run must never post without knowing what was announced; a dry run just carries on.
+async function loadPingsSafe(feedId, extraFilter) {
+  try {
+    return await loadPings(feedId, extraFilter);
+  } catch (e) {
+    if (!DRY_RUN) throw e;
+    console.warn(`[${feedId}] could not read live_pings (${e.message}); dry run continues with an empty table`);
+    return [];
+  }
+}
+
+async function savePings(rows) {
+  if (DRY_RUN || !rows.length) return;
+  for (let i = 0; i < rows.length; i += 200) {
+    await sb('POST', '/rest/v1/live_pings?on_conflict=feed,result_id,type,value', rows.slice(i, i + 200), {
+      Prefer: 'resolution=ignore-duplicates,return=minimal',
+    });
+  }
+}
+
+async function deliver(ctx, text, mentionIds) {
+  if (DRY_RUN) {
+    console.log(`[dry run] would post to ${ctx.feedId}:\n${text}\n`);
+    return true;
+  }
+  const allowed = mentionIds.length ? { parse: [], users: mentionIds } : { parse: [] };
+  const ok = await postDiscord(ctx.webhook, { content: text, allowed_mentions: allowed });
+  if (POST_DELAY_MS > 0) await sleep(POST_DELAY_MS);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// WCA Live lookups
+// ---------------------------------------------------------------------------
+
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// Competition dates are local dates, so look one day either side of today (UTC).
+async function findCompetitions() {
+  const found = new Map();
+  const from = isoDay(Date.now() - 6 * 86400000);
+  const r = await live(`{ competitions(from:"${from}", limit:${COMPETITION_LIMIT}) { id name wcaId startDate endDate } }`);
+  if (!r.data || !r.data.competitions) {
+    throw new Error(`competition list failed: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
+  }
+  const list = r.data.competitions;
+  if (list.length >= COMPETITION_LIMIT) {
+    console.warn(`The competition list hit its limit of ${COMPETITION_LIMIT}; a running competition could be missing. Use LIVE_COMPETITION_IDS.`);
+  }
+  const earliestEnd = isoDay(Date.now() - 86400000);
+  const latestStart = isoDay(Date.now() + 86400000);
+  for (const c of list) {
+    if (c.startDate <= latestStart && c.endDate >= earliestEnd) found.set(String(c.id), c);
+  }
+  for (const id of (process.env.LIVE_COMPETITION_IDS || '').split(',').map((s) => s.trim())) {
+    if (/^[0-9]+$/.test(id) && !found.has(id)) found.set(id, { id, name: null });
+  }
+  return [...found.values()];
+}
+
+async function loadCompetition(id) {
+  if (detailCache.has(id)) return detailCache.get(id);
+  const r = await live(
+    `{ competition(id:"${id}") { id name wcaId competitors { wcaId name } competitionEvents { event { id name } rounds { id name number } } } }`
+  );
+  const c = r.data && r.data.competition;
+  let detail = null;
+  if (c) {
+    const rounds = [];
+    for (const ce of c.competitionEvents || []) {
+      const sorted = [...(ce.rounds || [])].sort((a, b) => (a.number || 0) - (b.number || 0));
+      for (const rd of sorted) {
+        rounds.push({ id: String(rd.id), name: rd.name, eventId: ce.event.id, eventName: ce.event.name });
+      }
+    }
+    detail = { id: String(c.id), name: c.name, competitors: c.competitors || [], rounds };
+  } else {
+    console.warn(`Could not read competition ${id}: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
+  }
+  detailCache.set(id, detail);
+  return detail;
+}
+
+// Rounds are fetched several at a time (GraphQL aliases) to keep the number of requests low.
+async function loadRoundResults(rounds) {
+  const out = new Map();
+  for (let i = 0; i < rounds.length; i += ROUND_BATCH) {
+    const chunk = rounds.slice(i, i + ROUND_BATCH);
+    const body = chunk
+      .map(
+        (rd, j) =>
+          `r${j}: round(id:"${rd.id}") { id results { id enteredAt best average singleRecordTag averageRecordTag person { wcaId name } } }`
+      )
+      .join(' ');
+    const r = await live(`{ ${body} }`);
+    if (r.errors) console.warn(`Round query reported errors: ${JSON.stringify(r.errors).slice(0, 200)}`);
+    chunk.forEach((rd, j) => {
+      const round = r.data && r.data[`r${j}`];
+      if (round) out.set(rd.id, round.results || []);
+    });
+    await sleep(250);
+  }
+  return out;
+}
+
+async function loadMembers(slugs) {
+  const members = new Map(); // WCA ID -> name typed by the list owner (or null)
+  for (const slug of slugs) {
+    const lists = await sb('GET', `/rest/v1/lists?slug=eq.${encodeURIComponent(slug)}&select=id`);
+    if (!lists.length) {
+      console.warn(`List "${slug}" not found`);
+      continue;
+    }
+    const rows = await sb(
+      'GET',
+      `/rest/v1/list_members?list_id=eq.${lists[0].id}&select=wca_id,display_name&order=wca_id&limit=1000`
+    );
+    for (const row of rows) members.set(String(row.wca_id).toUpperCase(), row.display_name || null);
+  }
+  return members;
+}
+
+// ---------------------------------------------------------------------------
+// Feeds
+// ---------------------------------------------------------------------------
+
+async function runGroupFeed(feed, ctx) {
+  const maxAgeMs = (feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
+  const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
+  const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
+
+  const members = await loadMembers(feed.lists || []);
+  console.log(`[${feed.id}] tracking ${members.size} people`);
+  if (!members.size) return;
+
+  const competitions = await findCompetitions();
+  if (!competitions.length) {
+    console.log(`[${feed.id}] no competition in progress`);
+    return;
+  }
+
+  let posted = 0;
+  let silent = 0;
+  let held = 0;
+  for (const comp of competitions) {
+    const detail = await loadCompetition(String(comp.id));
+    if (!detail) continue;
+    const trackedIds = new Set(
+      detail.competitors.filter((c) => c.wcaId && members.has(c.wcaId.toUpperCase())).map((c) => c.wcaId.toUpperCase())
+    );
+    if (!trackedIds.size) {
+      console.log(`[${feed.id}] ${detail.name}: nobody from the list`);
+      continue;
+    }
+    console.log(`[${feed.id}] ${detail.name}: ${trackedIds.size} from the list, ${detail.rounds.length} rounds`);
+
+    const existing = await loadPingsSafe(feed.id, `&competition_id=eq.${detail.id}`);
+    const seen = new Set(existing.map((r) => keyOf(r.result_id, r.type, r.value)));
+    const best = new Map();
+    for (const r of existing) {
+      if (!r.wca_id) continue;
+      const k = `${r.wca_id}|${r.event_id}|${r.type}`;
+      if (!best.has(k) || r.value < best.get(k)) best.set(k, r.value);
+    }
+
+    const resultsByRound = await loadRoundResults(detail.rounds);
+    const silentRows = [];
+    const groups = new Map();
+    for (const round of detail.rounds) {
+      for (const res of resultsByRound.get(round.id) || []) {
+        const wcaId = res.person && res.person.wcaId ? res.person.wcaId.toUpperCase() : null;
+        if (!wcaId || !trackedIds.has(wcaId)) continue;
+        for (const type of ['single', 'average']) {
+          const value = type === 'single' ? res.best : res.average;
+          const tag = type === 'single' ? res.singleRecordTag : res.averageRecordTag;
+          if (!tag || !tags.has(tag) || !(value > 0)) continue;
+          const key = keyOf(res.id, type, value);
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          const bestKey = `${wcaId}|${round.eventId}|${type}`;
+          const previous = best.get(bestKey);
+          const improves = previous === undefined || value < previous;
+          if (improves) best.set(bestKey, value);
+          const entered = Date.parse(res.enteredAt);
+          const recent = Number.isNaN(entered) || Date.now() - entered <= maxAgeMs;
+
+          const row = {
+            feed: feed.id,
+            result_id: String(res.id),
+            type,
+            value,
+            wca_id: wcaId,
+            event_id: round.eventId,
+            round_id: round.id,
+            competition_id: detail.id,
+            tag,
+            posted: false,
+          };
+          if (!(improves && recent)) {
+            silentRows.push(row);
+            continue;
+          }
+          const gkey = `${round.id}|${wcaId}`;
+          if (!groups.has(gkey)) {
+            groups.set(gkey, {
+              round,
+              wcaId,
+              name: members.get(wcaId) || (res.person && res.person.name) || wcaId,
+              entries: [],
+              rows: [],
+            });
+          }
+          const g = groups.get(gkey);
+          g.entries.push({ type, value, tag });
+          g.rows.push({ ...row, posted: true });
+        }
+      }
+    }
+
+    await savePings(silentRows);
+    silent += silentRows.length;
+    for (const g of groups.values()) {
+      if (posted >= maxPosts) {
+        held++;
+        continue;
+      }
+      const discordId = feed.discordIds && feed.discordIds[g.wcaId];
+      const ok = await deliver(ctx, groupMessage(feed, detail.name, g), discordId ? [String(discordId)] : []);
+      if (ok) {
+        posted++;
+        await savePings(g.rows);
+      } else {
+        console.error(`[${feed.id}] could not post for ${g.wcaId}; it will be retried next run`);
+      }
+    }
+  }
+  console.log(`[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, saved ${silent} silently, held back ${held}`);
+}
+
+const recordsQuery = (withCompetition) =>
+  `{ recentRecords { tag type attemptResult result { id enteredAt person { wcaId name country { iso2 } } ` +
+  `round { id name competitionEvent { ${withCompetition ? 'competition { name } ' : ''}event { id name } } } } } }`;
+
+async function runRecordsFeed(feed, ctx) {
+  const maxAgeMs = (feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
+  const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
+  const tags = new Set(feed.tags || ['NR', 'CR', 'WR']);
+  const countries = new Set((feed.countries || []).map((c) => c.toUpperCase()));
+
+  let r = await live(recordsQuery(true));
+  if (!r.data) {
+    console.warn(`[${feed.id}] the competition name is not available on records; continuing without it`);
+    r = await live(recordsQuery(false));
+  }
+  if (!r.data || !r.data.recentRecords) throw new Error(`recentRecords failed: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
+
+  const wanted = r.data.recentRecords.filter((item) => {
+    const person = item.result && item.result.person;
+    if (!person || !tags.has(item.tag)) return false;
+    if (countries.size && !(person.country && countries.has(person.country.iso2.toUpperCase()))) return false;
+    return item.attemptResult > 0;
+  });
+  console.log(`[${feed.id}] ${wanted.length} matching records in WCA Live's recent list`);
+
+  const since = encodeURIComponent(new Date(Date.now() - 45 * 86400000).toISOString());
+  const existing = await loadPingsSafe(feed.id, `&created_at=gte.${since}`);
+  const seen = new Set(existing.map((row) => keyOf(row.result_id, row.type, row.value)));
+
+  wanted.sort((a, b) => Date.parse(a.result.enteredAt) - Date.parse(b.result.enteredAt));
+  let posted = 0;
+  let silent = 0;
+  let held = 0;
+  const silentRows = [];
+  const toPost = [];
+  for (const item of wanted) {
+    const res = item.result;
+    const key = keyOf(res.id, item.type, item.attemptResult);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const entered = Date.parse(res.enteredAt);
+    const recent = Number.isNaN(entered) || Date.now() - entered <= maxAgeMs;
+    const row = {
+      feed: feed.id,
+      result_id: String(res.id),
+      type: item.type,
+      value: item.attemptResult,
+      wca_id: res.person.wcaId || null,
+      event_id: res.round.competitionEvent.event.id,
+      round_id: String(res.round.id),
+      competition_id: null,
+      tag: item.tag,
+      posted: false,
+    };
+    if (recent) toPost.push({ item, row: { ...row, posted: true } });
+    else silentRows.push(row);
+  }
+
+  await savePings(silentRows);
+  silent = silentRows.length;
+  for (const entry of toPost) {
+    if (posted >= maxPosts) {
+      held++;
+      continue;
+    }
+    const ok = await deliver(ctx, recordMessage(feed, entry.item), []);
+    if (ok) {
+      posted++;
+      await savePings([entry.row]);
+    } else {
+      console.error(`[${feed.id}] could not post a record; it will be retried next run`);
+    }
+  }
+  console.log(`[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, saved ${silent} silently, held back ${held}`);
+}
+
+// ---------------------------------------------------------------------------
+
+async function main() {
+  const config = JSON.parse(fs.readFileSync(FEEDS_FILE, 'utf8'));
+  let webhooks = {};
+  try {
+    webhooks = JSON.parse(process.env.DISCORD_WEBHOOKS || '{}');
+  } catch (e) {
+    throw new Error('DISCORD_WEBHOOKS is not valid JSON');
+  }
+  console.log(`Live bot${DRY_RUN ? ' (DRY RUN: nothing is sent or saved)' : ''}`);
+
+  let failed = false;
+  for (const feed of config.feeds || []) {
+    if (feed.enabled === false) continue;
+    const webhook = webhooks[feed.id];
+    if (!DRY_RUN) {
+      if (!webhook) {
+        console.warn(`[${feed.id}] no webhook for this feed in DISCORD_WEBHOOKS: skipped`);
+        continue;
+      }
+      if (!/^https:\/\/(canary\.|ptb\.)?discord(app)?\.com\/api\/webhooks\//.test(webhook)) {
+        console.error(`[${feed.id}] the webhook is not a Discord webhook address: skipped`);
+        failed = true;
+        continue;
+      }
+    }
+    const ctx = { feedId: feed.id, webhook };
+    try {
+      if (feed.type === 'group') await runGroupFeed(feed, ctx);
+      else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
+      else console.warn(`[${feed.id}] unknown feed type "${feed.type}"`);
+    } catch (e) {
+      failed = true;
+      console.error(`[${feed.id}] failed: ${e.message}`);
+    }
+  }
+  if (failed) process.exitCode = 1;
+}
+
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { main, formatValue, formatMultiBlind, escapeMd };
