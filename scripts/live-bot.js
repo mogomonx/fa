@@ -282,12 +282,16 @@ async function savePings(rows) {
 }
 
 async function deliver(ctx, text, mentionIds) {
+  // Optional role ping ("mentionRoleId" in live-feeds.json): the role is put in front of every message.
+  const content = ctx.roleId ? `<@&${ctx.roleId}> ${text}` : text;
   if (DRY_RUN) {
-    console.log(`[dry run] would post to ${ctx.feedId}:\n${text}\n`);
+    console.log(`[dry run] would post to ${ctx.feedId}:\n${content}\n`);
     return true;
   }
-  const allowed = mentionIds.length ? { parse: [], users: mentionIds } : { parse: [] };
-  const ok = await postDiscord(ctx.webhook, { content: text, allowed_mentions: allowed });
+  const allowed = { parse: [] };
+  if (mentionIds.length) allowed.users = mentionIds;
+  if (ctx.roleId) allowed.roles = [ctx.roleId];
+  const ok = await postDiscord(ctx.webhook, { content, allowed_mentions: allowed });
   if (POST_DELAY_MS > 0) await sleep(POST_DELAY_MS);
   return ok;
 }
@@ -687,7 +691,12 @@ async function main() {
         continue;
       }
     }
-    const ctx = { feedId: feed.id, webhook };
+    let roleId = null;
+    if (feed.mentionRoleId) {
+      if (/^[0-9]{5,25}$/.test(String(feed.mentionRoleId))) roleId = String(feed.mentionRoleId);
+      else console.warn(`[${feed.id}] mentionRoleId must be the numeric role id: no role will be pinged`);
+    }
+    const ctx = { feedId: feed.id, webhook, roleId };
     try {
       if (feed.type === 'group') await runGroupFeed(feed, ctx);
       else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
