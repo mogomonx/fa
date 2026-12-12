@@ -20,7 +20,7 @@
       "tags": ["NR", "CR", "WR"],
       "worldwideTags": ["WR"],
       "labels": { "CR": "OCR" },
-      "mentionRoleId": "",
+      "mentionRoleId": "1150004999573733457",
       "maxAgeMinutes": 180,
       "maxPostsPerRun": 40,
       "enabled": true
