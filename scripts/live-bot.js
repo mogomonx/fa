@@ -59,6 +59,8 @@ const DEFAULT_MAX_POSTS = 40;
 const MAX_AGE_OVERRIDE = Number(process.env.MAX_AGE_MINUTES) || 0;
 const MAX_POSTS_OVERRIDE = Number(process.env.MAX_POSTS) || 0;
 const TEST_MESSAGE = String(process.env.TEST_MESSAGE || '').toLowerCase() === 'true';
+// Manual testing: run only the weekend overview now (for the most recent Friday-Sunday), whatever the day and time.
+const FORCE_WEEKEND = String(process.env.WEEKEND_OVERVIEW || '').toLowerCase() === 'true';
 const RANKINGS_CORE = process.env.RANKINGS_CORE || path.join(__dirname, '..', 'docs', 'js', 'rankings-core.js');
 const ROUND_BATCH = 8;
 const COMPETITION_LIMIT = 300;
@@ -1016,6 +1018,230 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
   return posted;
 }
 
+// ---------------------------------------------------------------------------
+// Weekend overview: Monday morning (default 8am Brisbane time = AEST), one quiet set of messages with every FA member's
+// results at the competitions of the weekend (Friday to Sunday), then the next upcoming competitions with who is going.
+// Settings (all optional) in the feed: "weekendOverview": { "enabled": true, "timezone": "Australia/Brisbane", "hour": 8,
+// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5 }, or false to switch it off.
+// Remembered in live_pings as "weekend-overview:<Friday's date>", so it posts once per weekend.
+// ---------------------------------------------------------------------------
+
+const WEEKDAYS = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function localParts(ms, timeZone) {
+  const parts = {};
+  for (const p of new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms))) {
+    parts[p.type] = p.value;
+  }
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, weekday: parts.weekday, hour: Number(parts.hour) };
+}
+
+const addDays = (dateStr, n) => new Date(Date.parse(`${dateStr}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+function dateRange(start, end) {
+  const fmt = (d) => new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
+  if (!start) return '';
+  return end && end !== start ? `${fmt(start)} – ${fmt(end)}` : fmt(start);
+}
+
+// "3x3 8.80 PR ao5, 6.23 single · 2x2 ..." for one person at one competition.
+function personEventsText(feed, events) {
+  const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
+  const tagText = (tag) => (tag && tags.has(tag) ? ` ${(feed.labels && feed.labels[tag]) || tag}` : '');
+  const out = [];
+  for (const eventId of Object.keys(EVENT_SHORT)) {
+    const ev = events.get(eventId);
+    if (!ev || (!ev.single && !ev.average)) continue;
+    const avgName = MEAN_EVENTS.has(eventId) ? 'mo3' : 'ao5';
+    const parts = [];
+    if (ev.average) parts.push(`${formatValue(eventId, 'average', ev.average)}${tagText(ev.aTag)} ${avgName}`);
+    if (ev.single) parts.push(`${formatValue(eventId, 'single', ev.single)}${tagText(ev.sTag)} single`);
+    out.push(`${EVENT_SHORT[eventId]} ${parts.join(', ')}`);
+  }
+  return out.join(' · ');
+}
+
+// Splits lines into embeds of at most ~3800 characters (a long competition continues in the next embed).
+function packEmbeds(title, url, lines, color) {
+  const bodies = [];
+  let cur = '';
+  for (const raw of lines) {
+    const line = raw.slice(0, 1500);
+    if (cur && cur.length + line.length + 1 > 3800) {
+      bodies.push(cur);
+      cur = '';
+    }
+    cur += (cur ? '\n' : '') + line;
+  }
+  if (cur) bodies.push(cur);
+  return bodies.map((description, i) => {
+    const e = { color, title: (i ? `${title} (cont.)` : title).slice(0, 256), description };
+    if (url) e.url = url;
+    return e;
+  });
+}
+
+// Discord allows 6000 characters over all embeds of a message, so embeds are grouped into messages of about 5000.
+function packMessages(embeds) {
+  const messages = [];
+  let cur = [];
+  let size = 0;
+  for (const e of embeds) {
+    const len = (e.title || '').length + (e.description || '').length;
+    if (cur.length && (size + len > 5000 || cur.length >= 8)) {
+      messages.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(e);
+    size += len;
+  }
+  if (cur.length) messages.push(cur);
+  return messages;
+}
+
+async function loadUpcoming(url) {
+  const headers = { accept: 'application/json' };
+  if (SUPABASE_URL && url.startsWith(SUPABASE_URL) && SERVICE_KEY) {
+    headers.apikey = SERVICE_KEY;
+    if (SERVICE_KEY.startsWith('eyJ')) headers.authorization = `Bearer ${SERVICE_KEY}`;
+  }
+  const res = await request(url, { headers }, 'upcoming.json');
+  if (!res.ok) throw new Error(`upcoming.json: HTTP ${res.status}`);
+  return res.json();
+}
+
+function upcomingEmbed(feed, list, afterDate, count) {
+  const future = (list.competitions || []).filter((c) => c.date && c.date > afterDate).slice(0, count);
+  if (!future.length) return null;
+  const clean = (t) => escapeMd(String(t || '').replace(/[\[\]]/g, ''));
+  const blocks = future.map((c) => {
+    const place = [competitionFlag(c.country), c.city ? clean(c.city) : ''].filter(Boolean).join(' ');
+    const head = `**[${clean(c.name)}](${c.url})**${place ? ` · ${place}` : ''} · ${dateRange(c.date, c.endDate)}`;
+    const events = (c.eventIds || []).map((id) => EVENT_SHORT[id] || id).join(', ');
+    const people = (c.attendees || []).map((a) => {
+      const own = a.eventIds || [];
+      const list2 = own.length && own.length <= 6 ? ` (${own.map((id) => EVENT_SHORT[id] || id).join(', ')})` : own.length ? ` (${own.length} events)` : '';
+      return `**${clean(a.name)}**${list2}`;
+    });
+    return [head, events ? `Events: ${events}` : '', `Attending (${people.length}): ${people.join(', ')}`].filter(Boolean).join('\n');
+  });
+  let description = '';
+  for (const b of blocks) {
+    if (description.length + b.length + 2 > 3900) break;
+    description += `${description ? '\n\n' : ''}${b}`;
+  }
+  return { color: embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []), title: `Next ${future.length} upcoming`, description };
+}
+
+async function runWeekendOverview(feed, ctx, force) {
+  const cfg = feed.weekendOverview === false ? null : typeof feed.weekendOverview === 'object' && feed.weekendOverview ? feed.weekendOverview : {};
+  if (!cfg || cfg.enabled === false) return;
+  const timeZone = cfg.timezone || 'Australia/Brisbane';
+  const startHour = cfg.hour === undefined ? 8 : cfg.hour;
+  const windowHours = cfg.windowHours || 12;
+  const now = localParts(Date.now(), timeZone);
+  if (!force && !(now.weekday === 'Mon' && now.hour >= startHour && now.hour < startHour + windowHours)) return;
+
+  const friday = addDays(now.date, -((WEEKDAYS[now.weekday] + 2) % 7)); // the most recent Friday (Monday: three days back)
+  const sunday = addDays(friday, 2);
+  const resultId = `weekend-overview:${friday}`;
+  if (!force && (await loadPingsSafe(feed.id, `&result_id=eq.${encodeURIComponent(resultId)}`)).length) return;
+  const row = {
+    feed: feed.id,
+    result_id: resultId,
+    type: 'single',
+    value: 0,
+    wca_id: null,
+    event_id: '333', // placeholder: the column wants an event; rows without a person are ignored by the PR logic
+    round_id: null,
+    competition_id: null,
+    tag: 'WEEKEND',
+    posted: false,
+  };
+
+  const members = await loadMembers(feed.lists || []);
+  if (!members.size) return;
+  const list = await live(`{ competitions(from:"${addDays(friday, -3)}", limit:${COMPETITION_LIMIT}) { id name wcaId startDate endDate } }`);
+  if (!list.data || !list.data.competitions) throw new Error(`weekend competition list failed: ${JSON.stringify(list.errors || list).slice(0, 200)}`);
+  const weekendComps = list.data.competitions.filter((c) => c.startDate <= sunday && c.endDate >= friday);
+  console.log(`[${feed.id}] weekend ${friday} to ${sunday}: ${weekendComps.length} competitions in WCA Live`);
+
+  const color = embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []);
+  const embeds = [];
+  for (const comp of weekendComps) {
+    const detail = await loadCompetition(String(comp.id));
+    if (!detail) continue;
+    const tracked = new Set(detail.competitors.filter((c) => c.wcaId && members.has(c.wcaId.toUpperCase())).map((c) => c.wcaId.toUpperCase()));
+    if (!tracked.size) continue;
+    const people = new Map(); // wcaId -> Map(eventId -> { single, sTag, average, aTag })
+    const resultsByRound = await loadRoundResults(detail.rounds);
+    for (const round of detail.rounds) {
+      for (const res of resultsByRound.get(round.id) || []) {
+        const id = res.person && res.person.wcaId ? res.person.wcaId.toUpperCase() : null;
+        if (!id || !tracked.has(id)) continue;
+        if (!people.has(id)) people.set(id, new Map());
+        const events = people.get(id);
+        if (!events.has(round.eventId)) events.set(round.eventId, { single: null, sTag: null, average: null, aTag: null });
+        const ev = events.get(round.eventId);
+        if (res.best > 0 && (!ev.single || res.best < ev.single)) [ev.single, ev.sTag] = [res.best, res.singleRecordTag];
+        else if (res.best > 0 && res.best === ev.single && !ev.sTag) ev.sTag = res.singleRecordTag;
+        if (res.average > 0 && (!ev.average || res.average < ev.average)) [ev.average, ev.aTag] = [res.average, res.averageRecordTag];
+        else if (res.average > 0 && res.average === ev.average && !ev.aTag) ev.aTag = res.averageRecordTag;
+      }
+    }
+    const names = [...tracked].map((id) => [id, members.get(id) || (detail.competitors.find((c) => c.wcaId && c.wcaId.toUpperCase() === id) || {}).name || id]);
+    names.sort((a, b) => a[1].localeCompare(b[1]));
+    const lines = [`${tracked.size} FA member${tracked.size === 1 ? '' : 's'} competed`];
+    const noResults = [];
+    for (const [id, name] of names) {
+      const text = people.has(id) ? personEventsText(feed, people.get(id)) : '';
+      if (text) lines.push(`**${escapeMd(name)}** · ${text}`);
+      else noResults.push(escapeMd(name));
+    }
+    if (noResults.length) lines.push(`No valid results: ${noResults.join(', ')}`);
+    const flag = competitionFlag(await getCompetitionCountry(detail.wcaId));
+    const title = `${flag ? `${flag} ` : ''}${detail.name} · ${dateRange(comp.startDate, comp.endDate)}`;
+    embeds.push(...packEmbeds(title, detail.wcaId ? `https://www.worldcubeassociation.org/competitions/${detail.wcaId}` : null, lines, color));
+  }
+
+  if (!embeds.length) {
+    console.log(`[${feed.id}] weekend overview: no FA member competed, nothing to post`);
+    await savePings([row]);
+    return;
+  }
+
+  let upcoming = null;
+  if (cfg.upcomingUrl) {
+    try {
+      const data = await loadUpcoming(cfg.upcomingUrl);
+      if (data.skipped) console.warn(`[${feed.id}] upcoming.json says this list is skipped (too many members)`);
+      else upcoming = upcomingEmbed(feed, data, sunday, cfg.upcomingCount || 5);
+    } catch (e) {
+      console.warn(`[${feed.id}] could not read the upcoming competitions (${e.message}); the overview goes without them`);
+    }
+  } else {
+    console.log(`[${feed.id}] no weekendOverview.upcomingUrl in live-feeds.json: the overview goes without upcoming competitions`);
+  }
+  if (upcoming) embeds.push(upcoming);
+
+  await savePings([row]); // saved before posting, so a broken table can never cause a message every 15 minutes
+  let sent = 0;
+  for (const message of packMessages(embeds)) {
+    if (await deliver(ctx, { embeds: message, ping: false }, [])) sent++;
+    else console.error(`[${feed.id}] a weekend overview message could not be posted`);
+  }
+  console.log(`[${feed.id}] weekend overview: ${DRY_RUN ? 'would post' : 'posted'} ${sent} message(s)`);
+}
+
 async function runGroupFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
@@ -1419,6 +1645,7 @@ async function main() {
   let failed = false;
   for (const feed of config.feeds || []) {
     if (feed.enabled === false) continue;
+    if (process.env.ONLY_FEED && feed.id !== process.env.ONLY_FEED) continue;
     const webhook = webhooks[feed.id];
     if (!DRY_RUN) {
       if (!webhook) {
@@ -1455,8 +1682,14 @@ async function main() {
         if (!ok) failed = true;
         continue;
       }
-      if (feed.type === 'group') await runGroupFeed(feed, ctx);
-      else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
+      if (FORCE_WEEKEND) {
+        if (feed.type === 'group') await runWeekendOverview(feed, ctx, true);
+        continue;
+      }
+      if (feed.type === 'group') {
+        await runGroupFeed(feed, ctx);
+        await runWeekendOverview(feed, ctx, false);
+      } else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
       else console.warn(`[${feed.id}] unknown feed type "${feed.type}"`);
     } catch (e) {
       failed = true;
@@ -1473,4 +1706,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { deliver, main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
+module.exports = { deliver, runWeekendOverview, main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
