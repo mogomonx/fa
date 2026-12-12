@@ -2,6 +2,7 @@ name: Live PR bot
 
 # Started every 15 minutes by Supabase (pg_cron -> trigger_live_poll(), see supabase/live-bot.sql),
 # or by hand from the Actions tab. Tick "dry_run" to see what would be posted without posting or saving anything.
+# Tick "test_message" to send one sample ping to every enabled feed's channel (checks the webhooks) and stop.
 on:
   workflow_dispatch:
     inputs:
@@ -9,12 +10,16 @@ on:
         description: "Dry run: print what would be posted; send nothing and save nothing"
         type: boolean
         default: false
+      test_message:
+        description: "Send one sample ping to each feed's channel (checks the webhooks), then stop"
+        type: boolean
+        default: false
       competition_ids:
         description: "Extra WCA Live competition ids to check, comma separated (optional, e.g. 11886)"
         type: string
         default: ""
       max_age_minutes:
-        description: "Dry run only: look back this many minutes instead of the usual 180 (e.g. 1440 for a day). Ignored on real runs."
+        description: "Look back this many minutes instead of the usual 180 (e.g. 1440 for a day). Tick dry run too: on a real run this posts old results again."
         type: string
         default: ""
 
@@ -45,6 +50,7 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           DISCORD_WEBHOOKS: ${{ secrets.DISCORD_WEBHOOKS }}
           DRY_RUN: ${{ inputs.dry_run }}
+          TEST_MESSAGE: ${{ inputs.test_message }}
           LIVE_COMPETITION_IDS: ${{ inputs.competition_ids }}
           MAX_AGE_MINUTES: ${{ inputs.max_age_minutes }}
         run: node scripts/live-bot.js
