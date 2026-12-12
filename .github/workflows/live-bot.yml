@@ -3,6 +3,7 @@ name: Live PR bot
 # Started every 15 minutes by Supabase (pg_cron -> trigger_live_poll(), see supabase/live-bot.sql),
 # or by hand from the Actions tab. Tick "dry_run" to see what would be posted without posting or saving anything.
 # Tick "test_message" to send one sample ping to every enabled feed's channel (checks the webhooks) and stop.
+# Tick "weekend_overview" to run only the weekend overview now, for the most recent Friday-Sunday.
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +13,10 @@ on:
         default: false
       test_message:
         description: "Send one sample ping to each feed's channel (checks the webhooks), then stop"
+        type: boolean
+        default: false
+      weekend_overview:
+        description: "Run only the weekend overview now (most recent Friday-Sunday), whatever the day and time"
         type: boolean
         default: false
       only_feed:
@@ -59,6 +64,7 @@ jobs:
           DISCORD_WEBHOOKS: ${{ secrets.DISCORD_WEBHOOKS }}
           DRY_RUN: ${{ inputs.dry_run }}
           TEST_MESSAGE: ${{ inputs.test_message }}
+          WEEKEND_OVERVIEW: ${{ inputs.weekend_overview }}
           ONLY_FEED: ${{ inputs.only_feed }}
           MAX_POSTS: ${{ inputs.max_posts }}
           LIVE_COMPETITION_IDS: ${{ inputs.competition_ids }}
