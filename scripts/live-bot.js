@@ -14,6 +14,10 @@
  *   SUPABASE_URL, SUPABASE_SERVICE_KEY   repository secrets (already used by the other workflows)
  *   DISCORD_WEBHOOKS                     JSON: {"fa": "<webhook url>", "oceania": "<webhook url>"}
  *   DRY_RUN=true (or --dry-run)          print what would be posted; send nothing, save nothing
+ *   MAX_AGE_MINUTES=1440                 manual testing: look back this far and ignore what was already saved
+ *                                        (a real run then posts old results again; a dry run only prints them)
+ *   MAX_POSTS=3                          manual testing: post at most this many messages per feed
+ *   TEST_MESSAGE=true                    only send a sample message to each feed's channel, then stop
  *   LIVE_COMPETITION_IDS="11886,11900"   extra WCA Live competition ids to check (optional)
  *
  * Rules that keep it quiet and safe:
@@ -21,6 +25,8 @@
  *     results are saved silently, so the first run, or a run after downtime, never floods the channel.
  *   - Group feeds only announce a result that beats what was already announced for that person, event and
  *     single/average at that competition, whatever the tag means exactly.
+ *   - Group feeds (groupStats: true) add "3rd in FA" and the change in Sum of Ranks and Kinch position, worked out
+ *     with the site's own docs/js/rankings-core.js so the numbers agree with the site.
  *   - Group feeds mark an FA record ("FaR", groupRecords: true): a result better than the best official result of
  *     everyone on the list (WCA API) and than anything already announced for the list at that competition.
  *   - Nothing is saved as announced unless Discord accepted the message, so a failure is retried next run.
@@ -37,8 +43,11 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const POST_DELAY_MS = Number(process.env.POST_DELAY_MS !== undefined ? process.env.POST_DELAY_MS : 700);
 const DEFAULT_MAX_AGE_MINUTES = 180;
 const DEFAULT_MAX_POSTS = 40;
-// Dry runs only: look further back than maxAgeMinutes, to see what recent results would look like.
-const MAX_AGE_OVERRIDE = DRY_RUN ? Number(process.env.MAX_AGE_MINUTES) || 0 : 0;
+// Manual testing only (the 15-minute schedule never sets these): look further back than maxAgeMinutes, and cap the posts.
+const MAX_AGE_OVERRIDE = Number(process.env.MAX_AGE_MINUTES) || 0;
+const MAX_POSTS_OVERRIDE = Number(process.env.MAX_POSTS) || 0;
+const TEST_MESSAGE = String(process.env.TEST_MESSAGE || '').toLowerCase() === 'true';
+const RANKINGS_CORE = process.env.RANKINGS_CORE || path.join(__dirname, '..', 'docs', 'js', 'rankings-core.js');
 const ROUND_BATCH = 8;
 const COMPETITION_LIMIT = 300;
 
@@ -207,6 +216,36 @@ function tagText(labels, tag) {
   return tag === 'PR' ? label : `**${label}**`;
 }
 
+function ordinal(n) {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+}
+
+// Positions only ever improve after a PR; a move up from 5th to 4th is "+1 ... | ⬆️ 1".
+function changeText(label, from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  const d = from - to;
+  if (d === 0) return `no change in ${label}`;
+  return `${d > 0 ? '+' : '-'}${Math.abs(d)} change in ${label} | ${d > 0 ? '⬆️' : '⬇️'} ${Math.abs(d)}`;
+}
+
+function statsLines(g) {
+  const st = g.stats;
+  if (!st) return '';
+  const lines = [];
+  const places = g.entries.filter((e) => Number.isFinite(st.eventRank[e.type])).map((e) => `${ordinal(st.eventRank[e.type])} in FA (${e.type})`);
+  if (places.length) lines.push(places.join(' · '));
+  for (const e of g.entries) {
+    const sor = st.sor[e.type];
+    const text = sor && changeText(`SoR ${e.type}`, sor.from, sor.to);
+    if (text) lines.push(text);
+  }
+  const kinch = changeText('Kinch', st.kinch.from, st.kinch.to);
+  if (kinch) lines.push(kinch);
+  return lines.length ? `\n${lines.join('\n')}` : '';
+}
+
 // " · **FaR**; was 32.10 by Gemma Tolhurst" (nothing when it is not an FA record)
 function farNote(eventId, type, far, nameOf) {
   if (!far) return '';
@@ -227,7 +266,7 @@ function groupMessage(feed, competitionName, g, nameOf = (id) => id) {
   const title = competitionName ? `*${escapeMd(competitionName)}*\n` : '';
   const solves = formatAttempts(g.round.eventId, g.attempts);
   const solvesLine = solves ? `\nSolves: ${solves}` : '';
-  return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}${solvesLine}`.slice(0, 1900);
+  return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}${solvesLine}${statsLines(g)}`.slice(0, 1900);
 }
 
 // One message per result: a single and an average set in the same round come together.
@@ -271,8 +310,8 @@ async function loadPings(feedId, extraFilter) {
 
 // A real run must never post without knowing what was announced; a dry run just carries on.
 async function loadPingsSafe(feedId, extraFilter) {
-  // A dry run with a look-back is for seeing past results again, so what was saved is ignored.
-  if (DRY_RUN && MAX_AGE_OVERRIDE) return [];
+  // A look-back is for seeing past results again, so what was saved is ignored.
+  if (MAX_AGE_OVERRIDE) return [];
   try {
     return await loadPings(feedId, extraFilter);
   } catch (e) {
@@ -397,11 +436,94 @@ async function loadMembers(slugs) {
   return members;
 }
 
+// A made-up ping built with the real formatting, for checking the channel and how Discord shows it.
+function sampleMessage(feed) {
+  const attempts = [1300, 1100, 1250, 1200, 1400].map((result) => ({ result }));
+  if (feed.type === 'records') {
+    return recordMessage(feed, [
+      {
+        tag: 'NR',
+        type: 'average',
+        attemptResult: 1250,
+        result: {
+          id: 'sample',
+          attempts,
+          person: { name: 'Example Person', country: { iso2: 'NZ' } },
+          round: { name: 'Final', competitionEvent: { competition: { name: 'Example Open 2026' }, event: { id: '333', name: '3x3x3 Cube' } } },
+        },
+      },
+    ]);
+  }
+  const far = feed.groupRecords !== false ? { previous: { value: 1290, wcaId: 'EXAMPLE2' } } : null;
+  const g = {
+    round: { eventId: '333', eventName: '3x3x3 Cube', name: 'Final' },
+    wcaId: 'EXAMPLE1',
+    name: 'Example Person',
+    attempts,
+    entries: [{ type: 'average', value: 1250, tag: 'PR', far }],
+    stats:
+      feed.groupStats !== false
+        ? { eventRank: { average: 3 }, sor: { average: { from: 5, to: 4 } }, kinch: { from: 4, to: 2 } }
+        : null,
+  };
+  return groupMessage(feed, 'Example Open 2026', g, (id) => (id === 'EXAMPLE2' ? 'Another Person' : id));
+}
+
+// The site's own ranking code (docs/js/rankings-core.js, plain ES module without imports), so the numbers agree with it.
+let rankingsCore;
+async function loadRankingsCore() {
+  if (rankingsCore !== undefined) return rankingsCore;
+  try {
+    const source = fs.readFileSync(RANKINGS_CORE, 'utf8');
+    rankingsCore = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  } catch (e) {
+    console.warn(`Could not load the site's ranking code (${e.message}); the rank and Sum of Ranks / Kinch lines are left out`);
+    rankingsCore = null;
+  }
+  return rankingsCore;
+}
+
+// Competition ranking: 1 + the number of people strictly ahead.
+function positionsOf(rows, key, higherIsBetter) {
+  const out = new Map();
+  for (const row of rows) {
+    const ahead = rows.filter((o) => (higherIsBetter ? o[key] > row[key] : o[key] < row[key])).length;
+    out.set(row.wcaId, ahead + 1);
+  }
+  return out;
+}
+
+function snapshotOf(ranking) {
+  const eventRank = new Map();
+  for (const ev of ranking.events) {
+    for (const type of ['single', 'average']) {
+      for (const row of ev[type]) eventRank.set(`${ev.id}|${type}|${row.wcaId}`, row.rank);
+    }
+  }
+  return {
+    eventRank,
+    sor: {
+      single: positionsOf(ranking.sumOfRanks.single, 'total', false),
+      average: positionsOf(ranking.sumOfRanks.average, 'total', false),
+    },
+    kinch: positionsOf(ranking.kinch.overall, 'score', true),
+  };
+}
+
+function applyResult(state, wcaId, eventId, type, value) {
+  if (!state.has(wcaId)) state.set(wcaId, {});
+  const events = state.get(wcaId);
+  if (!events[eventId]) events[eventId] = { single: null, average: null };
+  const current = events[eventId][type];
+  if (!(current > 0) || value < current) events[eventId][type] = value;
+}
+
 // Official bests of everyone on the list from the WCA API (as of the last results upload, so they do not
 // include a competition that is still running). If anyone cannot be read, `complete` is false and no FaR is claimed.
 async function loadOfficialBests(wcaIds) {
   const bests = new Map(); // "eventId|type" -> { value, wcaId }
   const names = new Map();
+  const people = new Map(); // wcaId -> { eventId: { single, average } }
   let complete = true;
   for (const wcaId of wcaIds) {
     try {
@@ -417,7 +539,13 @@ async function loadOfficialBests(wcaIds) {
       }
       const data = await res.json();
       if (data.person && data.person.name) names.set(wcaId, data.person.name);
+      const own = {};
+      people.set(wcaId, own);
       for (const [eventId, rec] of Object.entries(data.personal_records || {})) {
+        own[eventId] = {
+          single: (rec && rec.single && rec.single.best) || null,
+          average: (rec && rec.average && rec.average.best) || null,
+        };
         for (const type of ['single', 'average']) {
           const value = rec && rec[type] && rec[type].best;
           if (!(value > 0)) continue;
@@ -432,7 +560,7 @@ async function loadOfficialBests(wcaIds) {
     }
     await sleep(400);
   }
-  return { bests, names, complete };
+  return { bests, names, people, complete };
 }
 
 // ---------------------------------------------------------------------------
@@ -441,10 +569,15 @@ async function loadOfficialBests(wcaIds) {
 
 async function runGroupFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
-  const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
+  const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
   const wantFar = feed.groupRecords !== false;
+  const wantStats = feed.groupStats !== false;
   let official = null; // official bests of the list, read once per run and only when something is to be posted
+  let saved = null; // what was seen for this feed at any competition in the last 3 weeks (the WCA API lags a week)
+  const getSaved = async () =>
+    saved ||
+    (saved = await loadPingsSafe(feed.id, `&created_at=gte.${encodeURIComponent(new Date(Date.now() - 21 * 86400000).toISOString())}`));
 
   const members = await loadMembers(feed.lists || []);
   console.log(`[${feed.id}] tracking ${members.size} people`);
@@ -534,11 +667,15 @@ async function runGroupFeed(feed, ctx) {
 
     // FaR: better than the best of everyone on the list. Judged in the order the results were entered, starting
     // from the official bests (WCA API) and what was already saved for this competition.
-    if (wantFar && candidates.some((c) => c.post)) {
-      official = official || (await loadOfficialBests([...members.keys()]));
+    const needOfficial = (wantFar || wantStats) && candidates.some((c) => c.post);
+    if (needOfficial) official = official || (await loadOfficialBests([...members.keys()]));
+    if (needOfficial && !official.complete) {
+      console.warn(`[${feed.id}] could not read everyone's official bests, so this run leaves out FaR and the rank lines`);
+    }
+    if (wantFar && needOfficial) {
       if (official.complete) {
         const groupBest = new Map(official.bests);
-        for (const r of existing) {
+        for (const r of await getSaved()) {
           if (!r.wca_id) continue;
           const k = `${r.event_id}|${r.type}`;
           const cur = groupBest.get(k);
@@ -553,8 +690,42 @@ async function runGroupFeed(feed, ctx) {
           }
           if (!cur || c.value < cur.value) groupBest.set(k, { value: c.value, wcaId: c.wcaId });
         }
-      } else {
-        console.warn(`[${feed.id}] could not read everyone's official bests, so this run does not mention FaR`);
+      }
+    }
+
+    // Rank in the list and the change in Sum of Ranks / Kinch position, with the site's own ranking code.
+    // Judged in the order the results were entered: official bests + everything seen lately + this run's results.
+    if (wantStats && needOfficial && official.complete) {
+      const core = await loadRankingsCore();
+      if (core) {
+        const events = core.activeEvents();
+        const state = new Map();
+        for (const [id, evs] of official.people) state.set(id, JSON.parse(JSON.stringify(evs)));
+        for (const r of await getSaved()) {
+          if (r.wca_id && members.has(r.wca_id)) applyResult(state, r.wca_id, r.event_id, r.type, r.value);
+        }
+        const peopleNow = () => [...members.keys()].map((id) => ({ wcaId: id, name: id, countryIso2: null, events: state.get(id) || {} }));
+        const resultGroups = new Map();
+        for (const c of candidates) {
+          const k = `${c.round.id}|${c.wcaId}`;
+          if (!resultGroups.has(k)) resultGroups.set(k, { wcaId: c.wcaId, at: c.enteredMs, items: [] });
+          const rg = resultGroups.get(k);
+          rg.at = Math.min(rg.at, c.enteredMs);
+          rg.items.push(c);
+        }
+        for (const rg of [...resultGroups.values()].sort((a, b) => a.at - b.at)) {
+          const toPost = rg.items.filter((c) => c.post);
+          const before = toPost.length ? snapshotOf(core.computeRankings(peopleNow(), events)) : null;
+          for (const c of rg.items) applyResult(state, c.wcaId, c.round.eventId, c.type, c.value);
+          if (!toPost.length) continue;
+          const after = snapshotOf(core.computeRankings(peopleNow(), events));
+          const stats = { eventRank: {}, sor: {}, kinch: { from: before.kinch.get(rg.wcaId), to: after.kinch.get(rg.wcaId) } };
+          for (const c of toPost) {
+            stats.eventRank[c.type] = after.eventRank.get(`${c.round.eventId}|${c.type}|${rg.wcaId}`);
+            stats.sor[c.type] = { from: before.sor[c.type].get(rg.wcaId), to: after.sor[c.type].get(rg.wcaId) };
+            c.stats = stats;
+          }
+        }
       }
     }
 
@@ -571,6 +742,7 @@ async function runGroupFeed(feed, ctx) {
       const g = groups.get(gkey);
       g.at = Math.min(g.at, c.enteredMs);
       g.entries.push({ type: c.type, value: c.value, tag: c.tag, far: c.far });
+      if (c.stats) g.stats = c.stats;
       g.rows.push({ ...c.row, posted: true });
     }
 
@@ -602,7 +774,7 @@ const recordsQuery = (withCompetition) =>
 
 async function runRecordsFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
-  const maxPosts = feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
+  const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['NR', 'CR', 'WR']);
   const countries = new Set((feed.countries || []).map((c) => c.toUpperCase()));
   const worldwideTags = new Set(feed.worldwideTags || []); // these tags are announced whatever the person's country
@@ -711,12 +883,25 @@ async function main() {
       }
     }
     let roleId = null;
-    if (feed.mentionRoleId) {
-      if (/^[0-9]{5,25}$/.test(String(feed.mentionRoleId))) roleId = String(feed.mentionRoleId);
-      else console.warn(`[${feed.id}] mentionRoleId must be the numeric role id: no role will be pinged`);
+    if (feed.mentionRoleId !== undefined && feed.mentionRoleId !== '') {
+      if (typeof feed.mentionRoleId === 'number') {
+        console.warn(`[${feed.id}] mentionRoleId is a bare number, which loses its last digits: put the id in quotes. No role will be pinged`);
+      } else if (/^[0-9]{5,25}$/.test(String(feed.mentionRoleId))) {
+        roleId = String(feed.mentionRoleId);
+      } else {
+        console.warn(`[${feed.id}] mentionRoleId must be the numeric role id in quotes: no role will be pinged`);
+      }
     }
+    if (roleId) console.log(`[${feed.id}] pinging role ${roleId}`);
     const ctx = { feedId: feed.id, webhook, roleId };
     try {
+      if (TEST_MESSAGE) {
+        const text = `✅ Live bot test for the **${feed.id}** feed. A real ping looks like this:\n${sampleMessage(feed)}`;
+        const ok = await deliver(ctx, text, []);
+        console.log(`[${feed.id}] test message ${DRY_RUN ? 'printed' : ok ? 'sent' : 'FAILED'}`);
+        if (!ok) failed = true;
+        continue;
+      }
       if (feed.type === 'group') await runGroupFeed(feed, ctx);
       else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
       else console.warn(`[${feed.id}] unknown feed type "${feed.type}"`);
