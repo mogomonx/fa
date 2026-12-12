@@ -1198,6 +1198,7 @@ async function main() {
   let failed = false;
   for (const feed of config.feeds || []) {
     if (feed.enabled === false) continue;
+    if (process.env.ONLY_FEED && feed.id !== process.env.ONLY_FEED) continue;
     const webhook = webhooks[feed.id];
     if (!DRY_RUN) {
       if (!webhook) {
