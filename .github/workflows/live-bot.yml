@@ -14,6 +14,14 @@ on:
         description: "Send one sample ping to each feed's channel (checks the webhooks), then stop"
         type: boolean
         default: false
+      only_feed:
+        description: "Only run this feed id (e.g. fa). Empty = all feeds"
+        type: string
+        default: ""
+      max_posts:
+        description: "Post at most this many messages per feed (e.g. 5). Empty = the normal limit"
+        type: string
+        default: ""
       competition_ids:
         description: "Extra WCA Live competition ids to check, comma separated (optional, e.g. 11886)"
         type: string
@@ -51,6 +59,8 @@ jobs:
           DISCORD_WEBHOOKS: ${{ secrets.DISCORD_WEBHOOKS }}
           DRY_RUN: ${{ inputs.dry_run }}
           TEST_MESSAGE: ${{ inputs.test_message }}
+          ONLY_FEED: ${{ inputs.only_feed }}
+          MAX_POSTS: ${{ inputs.max_posts }}
           LIVE_COMPETITION_IDS: ${{ inputs.competition_ids }}
           MAX_AGE_MINUTES: ${{ inputs.max_age_minutes }}
         run: node scripts/live-bot.js
