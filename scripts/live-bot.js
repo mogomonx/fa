@@ -648,22 +648,54 @@ async function loadCompetition(id) {
   return detail;
 }
 
+// Which plain (number / text / yes-no) fields WCA Live offers on Round and Result, asked once per run. Optional fields
+// (the place in the round, "advancing", "finished") are only requested when they exist, so a missing one can never
+// break the whole query. The list is also printed in the log, which shows what Live offers.
+let schemaFields;
+async function loadSchemaFields() {
+  if (schemaFields) return schemaFields;
+  schemaFields = { round: new Set(), result: new Set() };
+  try {
+    const part = '{ fields { name type { kind name ofType { kind name } } } }';
+    const r = await live(`{ round: __type(name:"Round") ${part} result: __type(name:"Result") ${part} }`);
+    for (const key of ['round', 'result']) {
+      for (const f of (r.data && r.data[key] && r.data[key].fields) || []) {
+        const t = f.type && f.type.kind === 'NON_NULL' ? f.type.ofType : f.type;
+        if (t && t.kind === 'SCALAR') schemaFields[key].add(f.name);
+      }
+    }
+  } catch (e) {
+    console.warn(`WCA Live: could not read the schema (${e.message}); round overviews are off`);
+  }
+  console.log(
+    `WCA Live fields: Round [${[...schemaFields.round].join(', ') || 'unknown'}]; Result [${[...schemaFields.result].join(', ') || 'unknown'}]`
+  );
+  return schemaFields;
+}
+
 // Rounds are fetched several at a time (GraphQL aliases) to keep the number of requests low.
-async function loadRoundResults(rounds) {
+// Optional extras (ranking, advancing, finished) come from loadSchemaFields; out.meta holds each round's own fields.
+async function loadRoundResults(rounds, fields = { round: new Set(), result: new Set() }) {
   const out = new Map();
+  out.meta = new Map();
+  const roundExtra = ['finished'].filter((n) => fields.round.has(n)).join(' ');
+  const resultExtra = ['ranking', 'advancing'].filter((n) => fields.result.has(n)).join(' ');
   for (let i = 0; i < rounds.length; i += ROUND_BATCH) {
     const chunk = rounds.slice(i, i + ROUND_BATCH);
     const body = chunk
       .map(
         (rd, j) =>
-          `r${j}: round(id:"${rd.id}") { id results { id enteredAt best average singleRecordTag averageRecordTag attempts { result } person { wcaId name } } }`
+          `r${j}: round(id:"${rd.id}") { id ${roundExtra} results { id enteredAt best average singleRecordTag averageRecordTag attempts { result } person { wcaId name } ${resultExtra} } }`
       )
       .join(' ');
     const r = await live(`{ ${body} }`);
     if (r.errors) console.warn(`Round query reported errors: ${JSON.stringify(r.errors).slice(0, 200)}`);
     chunk.forEach((rd, j) => {
       const round = r.data && r.data[`r${j}`];
-      if (round) out.set(rd.id, round.results || []);
+      if (round) {
+        out.set(rd.id, round.results || []);
+        out.meta.set(rd.id, { finished: round.finished });
+      }
     });
     await sleep(250);
   }
@@ -860,6 +892,130 @@ async function loadOfficialBests(wcaIds) {
 // Feeds
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Round overviews: when a round has finished, one quiet (no ping) message ranks the FA members who competed in it.
+// ---------------------------------------------------------------------------
+
+const COLOR_OVERVIEW = 0x4f7cff;
+const MEDALS = ['🥇', '🥈', '🥉'];
+
+// A round is finished when Live says so (the "finished" field, if it exists), or the next round of the event has
+// results (that round has started), or (last resort, for finals) nearly every row is complete and nothing was entered
+// in the last 10 minutes. Rows nobody has started are ignored, up to a few no-shows.
+function looksComplete(results) {
+  const hasData = (r) => (r.attempts || []).some((a) => a && a.result !== 0);
+  const withData = results.filter(hasData);
+  if (!withData.length) return false;
+  const empty = results.length - withData.length;
+  if (empty > Math.max(2, Math.floor(results.length * 0.05))) return false;
+  const latest = Math.max(...results.map((r) => Date.parse(r.enteredAt) || 0));
+  if (Date.now() - latest < 10 * 60000) return false;
+  return withData.every(
+    (r) => (r.attempts || []).every((a) => a && a.result !== 0) || (typeof r.average === 'number' && r.average !== 0)
+  );
+}
+
+function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, nameOf) {
+  const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
+  const tagText = (tag) => (tag && tags.has(tag) ? ` ${(feed.labels && feed.labels[tag]) || tag}` : '');
+  const avgName = MEAN_EVENTS.has(round.eventId) ? 'mo3' : 'ao5';
+  let anyAdvancing = false;
+  let anyMedal = false;
+  const lines = rows.map((res, i) => {
+    const parts = [];
+    if (round.eventId !== '333mbf' && typeof res.average === 'number' && res.average !== 0) {
+      parts.push(res.average > 0 ? `${formatValue(round.eventId, 'average', res.average)}${tagText(res.averageRecordTag)} ${avgName}` : `DNF ${avgName}`);
+    }
+    if (typeof res.best === 'number' && res.best !== 0) {
+      parts.push(res.best > 0 ? `${formatValue(round.eventId, 'single', res.best)}${tagText(res.singleRecordTag)} single` : 'DNF single');
+    }
+    parts.push(`${ordinal(res.ranking)} in round`);
+    const medal = isFinal && res.ranking <= 3 && res.best > 0 ? MEDALS[res.ranking - 1] : '';
+    const advancing = !isFinal && res.advancing === true;
+    if (medal) anyMedal = true;
+    if (advancing) anyAdvancing = true;
+    const text = `${i + 1}. ${medal ? `${medal} ` : ''}${escapeMd(nameOf(res.person.wcaId.toUpperCase()))} - ${parts.join(', ')}`;
+    return medal || advancing ? `**${text}**` : text;
+  });
+  let description = '';
+  let shown = 0;
+  for (const line of lines) {
+    if (description.length + line.length + 1 > 3900) break;
+    description += `${description ? '\n' : ''}${line}`;
+    shown++;
+  }
+  if (shown < lines.length) description += `\n+${lines.length - shown} more`;
+  const embed = {
+    color: embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []),
+    title: `${comp.name} - ${shortEvent(round.eventId, round.eventName)} ${roundLabelOf(round)}${isFinal && multiRound ? ' (Final)' : ''}`.slice(0, 256),
+    description,
+  };
+  const url = roundUrl(comp.id, round.id);
+  if (url) embed.url = url;
+  if (anyAdvancing) embed.footer = { text: 'Bold = made the next round' };
+  else if (anyMedal) embed.footer = { text: 'Bold = podium' };
+  return { embeds: [embed], ping: false };
+}
+
+// Called once per competition after the PR messages. Posts at most once per round (remembered in live_pings as a row
+// with result_id "round-overview:<round id>" and no person, which the PR logic ignores).
+async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields) {
+  const minMembers = feed.overviewMinMembers || 4;
+  if (feed.roundOverviews === false || trackedIds.size < minMembers) return 0;
+  if (!fields.result.has('ranking')) {
+    console.warn(`[${feed.id}] WCA Live has no ranking field on results, so round overviews are skipped`);
+    return 0;
+  }
+  const maxAgeMs = (MAX_AGE_OVERRIDE || feed.overviewMaxAgeMinutes || 360) * 60000;
+  let posted = 0;
+  for (const round of detail.rounds) {
+    const results = resultsByRound.get(round.id) || [];
+    if (!results.length) continue;
+    const resultId = `round-overview:${round.id}`;
+    if (seen.has(keyOf(resultId, 'single', 0))) continue;
+
+    const sameEvent = detail.rounds.filter((r) => r.eventId === round.eventId);
+    const number = round.number || 0;
+    const isFinal = number === Math.max(...sameEvent.map((r) => r.number || 0));
+    const next = sameEvent.find((r) => (r.number || 0) === number + 1);
+    const meta = resultsByRound.meta && resultsByRound.meta.get(round.id);
+    let finished;
+    if (meta && typeof meta.finished === 'boolean') finished = meta.finished;
+    else if (next && (resultsByRound.get(next.id) || []).length > 0) finished = true;
+    else finished = looksComplete(results);
+    if (!finished) continue;
+    seen.add(keyOf(resultId, 'single', 0));
+
+    const row = {
+      feed: feed.id,
+      result_id: resultId,
+      type: 'single',
+      value: 0,
+      wca_id: null,
+      event_id: round.eventId,
+      round_id: round.id,
+      competition_id: detail.id,
+      tag: 'OVERVIEW',
+      posted: false,
+    };
+    const latest = Math.max(...results.map((r) => Date.parse(r.enteredAt) || 0));
+    const rows = results
+      .filter((r) => r.person && r.person.wcaId && trackedIds.has(r.person.wcaId.toUpperCase()) && Number.isFinite(r.ranking) && r.ranking > 0)
+      .sort((a, b) => a.ranking - b.ranking);
+    if (!rows.length || (latest && Date.now() - latest > maxAgeMs)) {
+      await savePings([row]); // finished long ago (or nobody from the list): remember it, say nothing
+      continue;
+    }
+    // Saved before posting: if saving fails nothing is posted, so a broken table can never cause a message every 15 minutes.
+    await savePings([row]);
+    const multiRound = sameEvent.length > 1;
+    const ok = await deliver(ctx, roundOverviewMessage(feed, { id: detail.id, name: detail.name }, round, isFinal, multiRound, rows, nameOf), []);
+    if (ok) posted++;
+    else console.error(`[${feed.id}] could not post the overview of ${detail.name} ${round.eventName} ${roundLabelOf(round)}`);
+  }
+  return posted;
+}
+
 async function runGroupFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
@@ -886,6 +1042,7 @@ async function runGroupFeed(feed, ctx) {
   let posted = 0;
   let silent = 0;
   let held = 0;
+  let overviews = 0;
   for (const comp of competitions) {
     const detail = await loadCompetition(String(comp.id));
     if (!detail) continue;
@@ -907,7 +1064,8 @@ async function runGroupFeed(feed, ctx) {
       if (!best.has(k) || r.value < best.get(k)) best.set(k, r.value);
     }
 
-    const resultsByRound = await loadRoundResults(detail.rounds);
+    const fields = await loadSchemaFields();
+    const resultsByRound = await loadRoundResults(detail.rounds, fields);
     const silentRows = [];
     const candidates = [];
     for (const round of detail.rounds) {
@@ -1118,9 +1276,10 @@ async function runGroupFeed(feed, ctx) {
         console.error(`[${feed.id}] could not post for ${wcaId}; it will be retried next run`);
       }
     }
+    overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields);
   }
   console.log(
-    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
+    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted} (+${overviews} round overviews), ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
   );
 }
 
