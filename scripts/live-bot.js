@@ -10,6 +10,16 @@
  *   - "records": NR / CR / WR from all of WCA Live, filtered to some countries (Oceania)
  * What has already been announced is kept in the Supabase table live_pings (supabase/live-bot.sql).
  *
+ * Every ping is a Discord embed:
+ *   - top card:    avatar + name, "2x2 PR SINGLE: 2.00", the solves (best green, worst red), "Achieved at: flag competition round"
+ *   - bottom card: (group feeds only) "5th in FA", then SOR / KINCH / PR INCREASE rows, each with a value change and a position change
+ * The coloured parts are Discord "ansi" code blocks. Optional feed settings in live-feeds.json:
+ *   "colors": false         plain code blocks, no colours (if a phone does not show them)
+ *   "embedColor": "#RRGGBB" the stripe on the left of the embeds (default: green for PRs, gold for records)
+ *   "avatars": false        do not look up WCA avatars
+ *   "groupName": "FA"       how the group is called in "5th in FA" (default: the list slug in capitals)
+ *   "recordLabel": "FaR"    how a group record is called (default: FaR for a short name, "<name> record" otherwise)
+ *
  * Environment:
  *   SUPABASE_URL, SUPABASE_SERVICE_KEY   repository secrets (already used by the other workflows)
  *   DISCORD_WEBHOOKS                     JSON: {"fa": "<webhook url>", "oceania": "<webhook url>"}
@@ -25,17 +35,19 @@
  *     results are saved silently, so the first run, or a run after downtime, never floods the channel.
  *   - Group feeds only announce a result that beats what was already announced for that person, event and
  *     single/average at that competition, whatever the tag means exactly.
- *   - Group feeds (groupStats: true) add "3rd in FA" and the change in Sum of Ranks and Kinch position, worked out
+ *   - Group feeds (groupStats: true) add "3rd in FA" and the SoR / Kinch / PR increase rows, worked out
  *     with the site's own docs/js/rankings-core.js so the numbers agree with the site.
  *   - Group feeds mark an FA record ("FaR", groupRecords: true): a result better than the best official result of
  *     everyone on the list (WCA API) and than anything already announced for the list at that competition.
  *   - Nothing is saved as announced unless Discord accepted the message, so a failure is retried next run.
+ *   - An enabled feed without a webhook in DISCORD_WEBHOOKS makes the run fail (red in the Actions tab).
  */
 
 const fs = require('fs');
 const path = require('path');
 
 const LIVE_API = 'https://live.worldcubeassociation.org/api';
+const WCA_API = 'https://www.worldcubeassociation.org/api/v0';
 const DRY_RUN = process.argv.includes('--dry-run') || String(process.env.DRY_RUN || '').toLowerCase() === 'true';
 const FEEDS_FILE = process.env.FEEDS_FILE || path.join(__dirname, '..', 'live-feeds.json');
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
@@ -53,6 +65,8 @@ const COMPETITION_LIMIT = 300;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const detailCache = new Map();
+const personCache = new Map();
+const competitionCountryCache = new Map();
 
 // ---------------------------------------------------------------------------
 // HTTP helpers
@@ -77,6 +91,21 @@ async function request(url, options, label) {
     }
   }
   throw lastError;
+}
+
+// Public WCA API read that never throws: null when anything goes wrong (the ping is then sent without that detail).
+async function fetchJson(url, label) {
+  try {
+    const res = await request(url, { headers: { accept: 'application/json', 'user-agent': 'fa-live-bot' } }, label);
+    if (!res.ok) {
+      console.warn(`${label}: HTTP ${res.status}`);
+      return null;
+    }
+    return await res.json();
+  } catch (e) {
+    console.warn(`${label}: ${e.message}`);
+    return null;
+  }
 }
 
 // GraphQL errors come back as JSON (often with HTTP 400), so parse and return them instead of throwing.
@@ -140,11 +169,33 @@ async function postDiscord(url, payload) {
 }
 
 // ---------------------------------------------------------------------------
-// Formatting
+// Formatting: values
 // ---------------------------------------------------------------------------
 
 const pad2 = (n) => String(n).padStart(2, '0');
 const MEAN_EVENTS = new Set(['333bf', '444bf', '555bf', '666', '777', '333fm']);
+
+const EVENT_SHORT = {
+  '333': '3x3',
+  '222': '2x2',
+  '444': '4x4',
+  '555': '5x5',
+  '666': '6x6',
+  '777': '7x7',
+  '333bf': '3BLD',
+  '333fm': 'FMC',
+  '333oh': 'OH',
+  clock: 'Clock',
+  minx: 'Megaminx',
+  pyram: 'Pyraminx',
+  skewb: 'Skewb',
+  sq1: 'Square-1',
+  '444bf': '4BLD',
+  '555bf': '5BLD',
+  '333mbf': 'MBLD',
+  fto: 'FTO',
+};
+const shortEvent = (eventId, eventName) => EVENT_SHORT[eventId] || eventName || eventId;
 
 function formatCentiseconds(cs) {
   const total = Math.round(cs);
@@ -179,19 +230,34 @@ function formatValue(eventId, type, v) {
 
 // The solves of a round, WCA style: in a five-solve round the best and the worst are in brackets.
 // Attempts with result 0 were not done (or not entered yet) and are left out.
-function formatAttempts(eventId, attempts) {
+// Returns [{ text, kind }] with kind 'best', 'worst' or null (for the colours).
+function solveParts(eventId, attempts) {
   const values = (attempts || []).map((a) => (a && typeof a.result === 'number' ? a.result : 0)).filter((v) => v !== 0);
-  if (!values.length) return '';
-  const shown = values.map((v) => formatValue(eventId, 'single', v));
+  if (!values.length) return [];
+  const parts = values.map((v) => ({ text: formatValue(eventId, 'single', v), kind: null }));
   if (values.length === 5) {
     const valid = values.map((v, i) => [v, i]).filter(([v]) => v > 0);
     const bestIdx = valid.length ? valid.reduce((a, b) => (b[0] < a[0] ? b : a))[1] : -1;
     const dnfIdx = values.findIndex((v) => v < 0);
-    const worstIdx = dnfIdx >= 0 ? dnfIdx : valid.length ? valid.reduce((a, b) => (b[0] >= a[0] ? b : a))[1] : -1;
-    if (bestIdx >= 0) shown[bestIdx] = `(${shown[bestIdx]})`;
-    if (worstIdx >= 0 && worstIdx !== bestIdx) shown[worstIdx] = `(${shown[worstIdx]})`;
+    // The first of equal solves is the one in brackets (best and worst).
+    let worstIdx = dnfIdx >= 0 ? dnfIdx : valid.length ? valid.reduce((a, b) => (b[0] > a[0] ? b : a))[1] : -1;
+    if (worstIdx === bestIdx && bestIdx >= 0) worstIdx = values.findIndex((v, i) => i !== bestIdx && v === values[bestIdx]);
+    if (bestIdx >= 0) {
+      parts[bestIdx].text = `(${parts[bestIdx].text})`;
+      parts[bestIdx].kind = 'best';
+    }
+    if (worstIdx >= 0 && worstIdx !== bestIdx) {
+      parts[worstIdx].text = `(${parts[worstIdx].text})`;
+      parts[worstIdx].kind = 'worst';
+    }
   }
-  return shown.join(' ');
+  return parts;
+}
+
+function formatAttempts(eventId, attempts) {
+  return solveParts(eventId, attempts)
+    .map((p) => p.text)
+    .join(' ');
 }
 
 function typeLabel(eventId, type) {
@@ -211,10 +277,8 @@ function flagEmoji(iso2) {
   return String.fromCodePoint(...[...iso2.toUpperCase()].map((ch) => 127397 + ch.charCodeAt(0)));
 }
 
-function tagText(labels, tag) {
-  const label = (labels && labels[tag]) || tag;
-  return tag === 'PR' ? label : `**${label}**`;
-}
+// WCA uses X-codes (XA, XE, ...) for multi-country competitions: there is no flag for those.
+const competitionFlag = (iso2) => (iso2 && iso2[0].toUpperCase() !== 'X' ? flagEmoji(iso2) : '');
 
 function ordinal(n) {
   const v = n % 100;
@@ -222,71 +286,208 @@ function ordinal(n) {
   return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
 }
 
-// Positions only ever improve after a PR; a move up from 5th to 4th is "+1 ... | ⬆️ 1".
-function changeText(label, from, to) {
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
-  const d = from - to;
-  if (d === 0) return `no change in ${label}`;
-  return `${d > 0 ? '+' : '-'}${Math.abs(d)} change in ${label} | ${d > 0 ? '⬆️' : '⬇️'} ${Math.abs(d)}`;
+const groupLabel = (feed) => feed.groupName || String((feed.lists && feed.lists[0]) || 'group').toUpperCase();
+function recordLabel(feed) {
+  if (feed.recordLabel) return feed.recordLabel;
+  const name = groupLabel(feed);
+  return name.length <= 3 ? `${name[0].toUpperCase()}${name.slice(1).toLowerCase()}R` : `${name} record`;
 }
 
-function statsLines(g) {
+// ---------------------------------------------------------------------------
+// Formatting: Discord embeds
+// ---------------------------------------------------------------------------
+
+const GREEN = '32';
+const RED = '31';
+const COLOR_PR = 0x3ba55c;
+const COLOR_RECORD = 0xf2b632;
+
+// Coloured text works inside ```ansi code blocks; with colors:false the same lines are plain.
+function paint(useColor, code, text) {
+  return useColor && code ? `\u001b[${code}m${text}\u001b[0m` : text;
+}
+const deltaColor = (n) => (n > 0 ? GREEN : n < 0 ? RED : null);
+function codeBlock(lines, useColor) {
+  return '```' + (useColor ? 'ansi' : '') + '\n' + lines.join('\n') + '\n```';
+}
+
+function embedColor(feed, tags) {
+  const c = feed.embedColor;
+  if (typeof c === 'number') return c;
+  if (typeof c === 'string' && /^#?[0-9a-f]{6}$/i.test(c)) return parseInt(c.replace('#', ''), 16);
+  return tags.some((t) => t !== 'PR') ? COLOR_RECORD : COLOR_PR;
+}
+
+const roundLabelOf = (round) => (round && round.number ? `R${round.number}` : (round && round.name) || '');
+
+// "2x2 PR SINGLE: 2.00" (a single and an average from the same round: "3x3 PR SINGLE: 8.00 + PR AVERAGE: 10.50")
+function titleOf(feed, eventId, eventName, entries) {
+  const parts = entries.map((e) => {
+    const tag = (feed.labels && feed.labels[e.tag]) || e.tag;
+    return `${tag} ${typeLabel(eventId, e.type).toUpperCase()}: ${formatValue(eventId, e.type, e.value)}`;
+  });
+  return `${shortEvent(eventId, eventName)} ${parts.join(' + ')}`;
+}
+
+function solvesLine(feed, eventId, attempts) {
+  const parts = solveParts(eventId, attempts);
+  if (!parts.length) return '';
+  const useColor = feed.colors !== false;
+  const text = parts.map((p) => paint(useColor, p.kind === 'best' ? GREEN : p.kind === 'worst' ? RED : null, p.text)).join(', ');
+  return `Solves: ${text}`;
+}
+
+function achievedLine(flag, competitionName, roundLabel) {
+  const bits = [flag, competitionName ? escapeMd(competitionName) : '', roundLabel ? escapeMd(roundLabel) : ''].filter(Boolean);
+  return bits.length ? `Achieved at: ${bits.join(' ')}` : '';
+}
+
+// The top card: avatar and name, the title, notes (FaR), the solves and where it happened.
+function topEmbed(feed, o) {
+  const useColor = feed.colors !== false;
+  const parts = [];
+  if (o.notes && o.notes.length) parts.push(o.notes.join('\n'));
+  const solves = solvesLine(feed, o.eventId, o.attempts);
+  if (solves) parts.push(codeBlock([solves], useColor));
+  const at = achievedLine(o.flag, o.competitionName, o.roundLabel);
+  if (at) parts.push(at);
+  const embed = { color: o.color, title: o.title.slice(0, 256), description: parts.join('\n').slice(0, 4000) };
+  if (o.authorName) {
+    embed.author = { name: String(o.authorName).slice(0, 250) };
+    if (o.avatar) embed.author.icon_url = o.avatar;
+  }
+  return embed;
+}
+
+// " · **FaR** · was 32.10 by Gemma Tolhurst" (nothing when it is not an FA record)
+function farLine(feed, eventId, type, far, multi, nameOf) {
+  if (!far) return '';
+  const kind = multi ? ` (${typeLabel(eventId, type)})` : '';
+  const previous = far.previous ? `${formatValue(eventId, type, far.previous.value)} by ${escapeMd(nameOf(far.previous.wcaId))}` : '';
+  if (far.tie) return `**Ties ${recordLabel(feed)}**${kind}${previous ? ` · ${previous}` : ''}`;
+  return `**${recordLabel(feed)}**${kind}${previous ? ` · was ${previous}` : ''}`;
+}
+
+// Change helpers: { n, text }. Positive n is always an improvement (green), negative a loss (red).
+function intChange(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  const d = from - to; // lower rank number / lower total = better
+  return { n: d, text: `${d >= 0 ? '+' : '-'}${Math.abs(d)}` };
+}
+function positionChange(from, to) {
+  const c = intChange(from, to);
+  return c && { n: c.n, text: `${c.text} POSITION` };
+}
+function scoreChange(from, to) {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  const d = Math.round((to - from) * 100) / 100;
+  return { n: d, text: `${d >= 0 ? '+' : '-'}${Math.abs(d).toFixed(2)}` };
+}
+// How much better the new personal best is than the one before it ("+0.35"); null when there was none.
+function improvementOf(eventId, type, previous, now) {
+  if (!(previous > 0) || !(now > 0)) return null;
+  const sign = (d) => (d >= 0 ? '+' : '-');
+  if (eventId === '333mbf') {
+    const points = (v) => 99 - (Math.floor(v / 10000000) % 100);
+    const seconds = (v) => Math.floor(v / 100) % 100000;
+    const d = points(now) - points(previous);
+    if (d !== 0) return { n: d, text: `${sign(d)}${Math.abs(d)}` };
+    const s = seconds(previous) - seconds(now); // same points: the time decides
+    return { n: s, text: `${sign(s)}${Math.floor(Math.abs(s) / 60)}:${pad2(Math.abs(s) % 60)}` };
+  }
+  const d = previous - now;
+  if (eventId === '333fm') {
+    return { n: d, text: type === 'average' ? `${sign(d)}${(Math.abs(d) / 100).toFixed(2)}` : `${sign(d)}${Math.abs(d)}` };
+  }
+  return { n: d, text: `${sign(d)}${formatCentiseconds(Math.abs(d))}` };
+}
+
+function statRow(useColor, label, value, position) {
+  const v = value || { n: 0, text: '—' };
+  const p = position || { n: 0, text: '—' };
+  return label.padEnd(14) + paint(useColor, deltaColor(v.n), v.text.padStart(8)) + paint(useColor, deltaColor(p.n), p.text.padStart(13));
+}
+
+// The bottom card: "5th in FA", then SOR / KINCH / PR INCREASE rows (value change, position change).
+function statsEmbed(feed, g, color) {
   const st = g.stats;
-  if (!st) return '';
-  const lines = [];
-  const places = g.entries.filter((e) => Number.isFinite(st.eventRank[e.type])).map((e) => `${ordinal(st.eventRank[e.type])} in FA (${e.type})`);
-  if (places.length) lines.push(places.join(' · '));
+  if (!st) return null;
+  const useColor = feed.colors !== false;
+  const multi = g.entries.length > 1;
+  const suffix = (type) => (multi ? (type === 'single' ? ' S' : ' A') : '');
+  const group = groupLabel(feed);
+  const places = g.entries
+    .filter((e) => Number.isFinite(st.eventRank[e.type]))
+    .map((e) => `${ordinal(st.eventRank[e.type])} in ${group}${multi ? ` (${e.type})` : ''}`);
+
+  const rows = [];
   for (const e of g.entries) {
     const sor = st.sor[e.type];
-    const text = sor && changeText(`SoR ${e.type}`, sor.from, sor.to);
-    if (text) lines.push(text);
+    rows.push(statRow(useColor, `SOR${suffix(e.type)}:`, sor && intChange(sor.total.from, sor.total.to), sor && positionChange(sor.pos.from, sor.pos.to)));
   }
-  const kinch = changeText('Kinch', st.kinch.from, st.kinch.to);
-  if (kinch) lines.push(kinch);
-  return lines.length ? `\n${lines.join('\n')}` : '';
+  rows.push(statRow(useColor, 'KINCH:', scoreChange(st.kinch.score.from, st.kinch.score.to), positionChange(st.kinch.pos.from, st.kinch.pos.to)));
+  for (const e of g.entries) {
+    const pr = st.pr[e.type];
+    const value = pr && (improvementOf(g.round.eventId, e.type, pr.previous, pr.now) || { n: 0, text: 'NEW' });
+    rows.push(statRow(useColor, `PR INCREASE${multi ? suffix(e.type) : ''}:`, value, pr && positionChange(pr.posFrom, pr.posTo)));
+  }
+
+  const parts = [];
+  if (places.length) parts.push(`**${places.join(' · ')}**`);
+  parts.push(codeBlock(rows, useColor));
+  return { color, description: parts.join('\n') };
 }
 
-// " · **FaR**; was 32.10 by Gemma Tolhurst" (nothing when it is not an FA record)
-function farNote(eventId, type, far, nameOf) {
-  if (!far) return '';
-  const previous = far.previous
-    ? `${far.tie ? ' with' : '; was'} ${formatValue(eventId, type, far.previous.value)} by ${escapeMd(nameOf(far.previous.wcaId))}`
-    : '';
-  return ` · **${far.tie ? 'ties FaR' : 'FaR'}**${previous}`;
+// A group ping: the top card, plus the stats card when the ranking numbers could be worked out.
+function groupMessage(feed, comp, g, nameOf = (id) => id, avatar = null) {
+  const color = embedColor(feed, g.entries.map((e) => e.tag));
+  const multi = g.entries.length > 1;
+  const notes = g.entries.map((e) => farLine(feed, g.round.eventId, e.type, e.far, multi, nameOf)).filter(Boolean);
+  const embeds = [
+    topEmbed(feed, {
+      color,
+      authorName: g.name,
+      avatar,
+      title: titleOf(feed, g.round.eventId, g.round.eventName, g.entries),
+      notes,
+      eventId: g.round.eventId,
+      attempts: g.attempts,
+      competitionName: comp && comp.name,
+      flag: comp && comp.flag,
+      roundLabel: roundLabelOf(g.round),
+    }),
+  ];
+  const bottom = statsEmbed(feed, g, color);
+  if (bottom) embeds.push(bottom);
+  return { embeds };
 }
 
-function groupMessage(feed, competitionName, g, nameOf = (id) => id) {
-  const parts = g.entries.map(
-    (e) =>
-      `**${formatValue(g.round.eventId, e.type, e.value)}** ${typeLabel(g.round.eventId, e.type)} ` +
-      `(${tagText(feed.labels, e.tag)}${farNote(g.round.eventId, e.type, e.far, nameOf)})`
-  );
-  const discordId = feed.discordIds && feed.discordIds[g.wcaId];
-  const mention = discordId ? ` <@${discordId}>` : '';
-  const title = competitionName ? `*${escapeMd(competitionName)}*\n` : '';
-  const solves = formatAttempts(g.round.eventId, g.attempts);
-  const solvesLine = solves ? `\nSolves: ${solves}` : '';
-  return `${title}**${escapeMd(g.name)}**${mention} · ${escapeMd(g.round.eventName)} (${escapeMd(g.round.name)}): ${parts.join(' + ')}${solvesLine}${statsLines(g)}`.slice(0, 1900);
-}
-
-// One message per result: a single and an average set in the same round come together.
-function recordMessage(feed, items) {
+// One message per result: a single and an average set in the same round come together. Top card only.
+function recordMessage(feed, items, extra = {}) {
   const first = items[0];
   const res = first.result;
   const person = res.person || {};
   const ce = res.round.competitionEvent;
-  const title = ce.competition && ce.competition.name ? `*${escapeMd(ce.competition.name)}*\n` : '';
+  const sorted = [...items].sort((a, b) => (a.type === 'single' ? 0 : 1) - (b.type === 'single' ? 0 : 1));
+  const entries = sorted.map((it) => ({ type: it.type, value: it.attemptResult, tag: it.tag }));
+  // NR depends on the person's nationality, so the person's flag stays in front of the name.
   const flag = flagEmoji(person.country && person.country.iso2);
-  const who = `${flag} **${escapeMd(person.name)}**`.trim();
-  const parts = [...items]
-    .sort((a, b) => (a.type === 'single' ? 0 : 1) - (b.type === 'single' ? 0 : 1))
-    .map(
-      (it) =>
-        `**${formatValue(ce.event.id, it.type, it.attemptResult)}** ${typeLabel(ce.event.id, it.type)} (${tagText(feed.labels, it.tag)})`
-    );
-  const solves = formatAttempts(ce.event.id, res.attempts);
-  const solvesLine = solves ? `\nSolves: ${solves}` : '';
-  return `${title}${who} · ${escapeMd(ce.event.name)} (${escapeMd(res.round.name)}): ${parts.join(' + ')}${solvesLine}`.slice(0, 1900);
+  return {
+    embeds: [
+      topEmbed(feed, {
+        color: embedColor(feed, entries.map((e) => e.tag)),
+        authorName: `${flag} ${person.name || ''}`.trim(),
+        avatar: extra.avatar || null,
+        title: titleOf(feed, ce.event.id, ce.event.name, entries),
+        notes: [],
+        eventId: ce.event.id,
+        attempts: res.attempts,
+        competitionName: ce.competition && ce.competition.name,
+        flag: extra.competitionFlag || '',
+        roundLabel: roundLabelOf(res.round),
+      }),
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -330,17 +531,36 @@ async function savePings(rows) {
   }
 }
 
-async function deliver(ctx, text, mentionIds) {
-  // Optional role ping ("mentionRoleId" in live-feeds.json): the role is put in front of every message.
-  const content = ctx.roleId ? `<@&${ctx.roleId}> ${text}` : text;
+// What a dry run prints instead of sending (the colour codes are removed so the log stays readable).
+function describeMessage(content, embeds) {
+  const lines = [];
+  if (content) lines.push(`content: ${content}`);
+  embeds.forEach((e, i) => {
+    lines.push(`--- embed ${i + 1} ---`);
+    if (e.author) lines.push(`author: ${e.author.name}${e.author.icon_url ? `   (avatar: ${e.author.icon_url})` : ''}`);
+    if (e.title) lines.push(`title: ${e.title}`);
+    if (e.description) lines.push(e.description.replace(/\u001b\[[0-9;]*m/g, ''));
+  });
+  return lines.join('\n');
+}
+
+// message: { content?, embeds? }. The role / person pings go in the message text, which is what Discord notifies on.
+async function deliver(ctx, message, mentionIds) {
+  const pings = [];
+  if (ctx.roleId) pings.push(`<@&${ctx.roleId}>`);
+  for (const id of mentionIds) pings.push(`<@${id}>`);
+  const content = [pings.join(' '), message.content].filter(Boolean).join(' ');
+  const embeds = message.embeds || [];
   if (DRY_RUN) {
-    console.log(`[dry run] would post to ${ctx.feedId}:\n${content}\n`);
+    console.log(`[dry run] would post to ${ctx.feedId}:\n${describeMessage(content, embeds)}\n`);
     return true;
   }
   const allowed = { parse: [] };
   if (mentionIds.length) allowed.users = mentionIds;
   if (ctx.roleId) allowed.roles = [ctx.roleId];
-  const ok = await postDiscord(ctx.webhook, { content, allowed_mentions: allowed });
+  const payload = { embeds, allowed_mentions: allowed };
+  if (content) payload.content = content;
+  const ok = await postDiscord(ctx.webhook, payload);
   if (POST_DELAY_MS > 0) await sleep(POST_DELAY_MS);
   return ok;
 }
@@ -386,10 +606,10 @@ async function loadCompetition(id) {
     for (const ce of c.competitionEvents || []) {
       const sorted = [...(ce.rounds || [])].sort((a, b) => (a.number || 0) - (b.number || 0));
       for (const rd of sorted) {
-        rounds.push({ id: String(rd.id), name: rd.name, eventId: ce.event.id, eventName: ce.event.name });
+        rounds.push({ id: String(rd.id), name: rd.name, number: rd.number, eventId: ce.event.id, eventName: ce.event.name });
       }
     }
-    detail = { id: String(c.id), name: c.name, competitors: c.competitors || [], rounds };
+    detail = { id: String(c.id), name: c.name, wcaId: c.wcaId || null, competitors: c.competitors || [], rounds };
   } else {
     console.warn(`Could not read competition ${id}: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
   }
@@ -436,37 +656,68 @@ async function loadMembers(slugs) {
   return members;
 }
 
+// Name and avatar of one person from the public WCA API (used by the records feed).
+async function getPerson(wcaId) {
+  if (personCache.has(wcaId)) return personCache.get(wcaId);
+  const data = await fetchJson(`${WCA_API}/persons/${encodeURIComponent(wcaId)}`, `WCA API ${wcaId}`);
+  const person = data && data.person;
+  const result = person ? { name: person.name || null, avatar: avatarOf(person) } : null;
+  personCache.set(wcaId, result);
+  return result;
+}
+
+const avatarOf = (person) => (person && person.avatar && (person.avatar.thumb_url || person.avatar.url)) || null;
+
+// The country (ISO 2 letters) a competition was held in, from the public WCA API; '' when unknown.
+async function getCompetitionCountry(wcaId) {
+  if (!wcaId) return '';
+  if (competitionCountryCache.has(wcaId)) return competitionCountryCache.get(wcaId);
+  const data = await fetchJson(`${WCA_API}/competitions/${encodeURIComponent(wcaId)}`, `WCA API competition ${wcaId}`);
+  const iso = (data && (data.country_iso2 || (data.competition && data.competition.country_iso2))) || '';
+  competitionCountryCache.set(wcaId, iso);
+  return iso;
+}
+
 // A made-up ping built with the real formatting, for checking the channel and how Discord shows it.
 function sampleMessage(feed) {
   const attempts = [1300, 1100, 1250, 1200, 1400].map((result) => ({ result }));
   if (feed.type === 'records') {
-    return recordMessage(feed, [
-      {
-        tag: 'NR',
-        type: 'average',
-        attemptResult: 1250,
-        result: {
-          id: 'sample',
-          attempts,
-          person: { name: 'Example Person', country: { iso2: 'NZ' } },
-          round: { name: 'Final', competitionEvent: { competition: { name: 'Example Open 2026' }, event: { id: '333', name: '3x3x3 Cube' } } },
+    return recordMessage(
+      feed,
+      [
+        {
+          tag: 'NR',
+          type: 'average',
+          attemptResult: 1250,
+          result: {
+            id: 'sample',
+            attempts,
+            person: { name: 'Example Person', country: { iso2: 'NZ' } },
+            round: { name: 'Final', number: 3, competitionEvent: { competition: { name: 'Example Open 2026' }, event: { id: '333', name: '3x3x3 Cube' } } },
+          },
         },
-      },
-    ]);
+      ],
+      { competitionFlag: flagEmoji('NZ') }
+    );
   }
   const far = feed.groupRecords !== false ? { previous: { value: 1290, wcaId: 'EXAMPLE2' } } : null;
   const g = {
-    round: { eventId: '333', eventName: '3x3x3 Cube', name: 'Final' },
+    round: { eventId: '333', eventName: '3x3x3 Cube', name: 'Final', number: 3 },
     wcaId: 'EXAMPLE1',
     name: 'Example Person',
     attempts,
     entries: [{ type: 'average', value: 1250, tag: 'PR', far }],
     stats:
       feed.groupStats !== false
-        ? { eventRank: { average: 3 }, sor: { average: { from: 5, to: 4 } }, kinch: { from: 4, to: 2 } }
+        ? {
+            eventRank: { average: 3 },
+            sor: { average: { pos: { from: 5, to: 4 }, total: { from: 120, to: 117 } } },
+            pr: { average: { previous: 1310, now: 1250, posFrom: 5, posTo: 3 } },
+            kinch: { pos: { from: 4, to: 2 }, score: { from: 61.2, to: 61.55 } },
+          }
         : null,
   };
-  return groupMessage(feed, 'Example Open 2026', g, (id) => (id === 'EXAMPLE2' ? 'Another Person' : id));
+  return groupMessage(feed, { name: 'Example Open 2026', flag: flagEmoji('NZ') }, g, (id) => (id === 'EXAMPLE2' ? 'Another Person' : id));
 }
 
 // The site's own ranking code (docs/js/rankings-core.js, plain ES module without imports), so the numbers agree with it.
@@ -493,6 +744,8 @@ function positionsOf(rows, key, higherIsBetter) {
   return out;
 }
 
+const valuesOf = (rows, key) => new Map(rows.map((row) => [row.wcaId, row[key]]));
+
 function snapshotOf(ranking) {
   const eventRank = new Map();
   for (const ev of ranking.events) {
@@ -506,7 +759,12 @@ function snapshotOf(ranking) {
       single: positionsOf(ranking.sumOfRanks.single, 'total', false),
       average: positionsOf(ranking.sumOfRanks.average, 'total', false),
     },
+    sorTotal: {
+      single: valuesOf(ranking.sumOfRanks.single, 'total'),
+      average: valuesOf(ranking.sumOfRanks.average, 'total'),
+    },
     kinch: positionsOf(ranking.kinch.overall, 'score', true),
+    kinchScore: valuesOf(ranking.kinch.overall, 'score'),
   };
 }
 
@@ -519,16 +777,18 @@ function applyResult(state, wcaId, eventId, type, value) {
 }
 
 // Official bests of everyone on the list from the WCA API (as of the last results upload, so they do not
-// include a competition that is still running). If anyone cannot be read, `complete` is false and no FaR is claimed.
+// include a competition that is still running), and their avatars. If anyone cannot be read, `complete` is
+// false and no FaR is claimed.
 async function loadOfficialBests(wcaIds) {
   const bests = new Map(); // "eventId|type" -> { value, wcaId }
   const names = new Map();
+  const avatars = new Map();
   const people = new Map(); // wcaId -> { eventId: { single, average } }
   let complete = true;
   for (const wcaId of wcaIds) {
     try {
       const res = await request(
-        `https://www.worldcubeassociation.org/api/v0/persons/${encodeURIComponent(wcaId)}`,
+        `${WCA_API}/persons/${encodeURIComponent(wcaId)}`,
         { headers: { accept: 'application/json', 'user-agent': 'fa-live-bot' } },
         `WCA API ${wcaId}`
       );
@@ -539,6 +799,8 @@ async function loadOfficialBests(wcaIds) {
       }
       const data = await res.json();
       if (data.person && data.person.name) names.set(wcaId, data.person.name);
+      const avatar = avatarOf(data.person);
+      if (avatar) avatars.set(wcaId, avatar);
       const own = {};
       people.set(wcaId, own);
       for (const [eventId, rec] of Object.entries(data.personal_records || {})) {
@@ -560,7 +822,7 @@ async function loadOfficialBests(wcaIds) {
     }
     await sleep(400);
   }
-  return { bests, names, people, complete };
+  return { bests, names, avatars, people, complete };
 }
 
 // ---------------------------------------------------------------------------
@@ -573,6 +835,7 @@ async function runGroupFeed(feed, ctx) {
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
   const wantFar = feed.groupRecords !== false;
   const wantStats = feed.groupStats !== false;
+  const wantAvatars = feed.avatars !== false;
   let official = null; // official bests of the list, read once per run and only when something is to be posted
   let saved = null; // what was seen for this feed at any competition in the last 3 weeks (the WCA API lags a week)
   const getSaved = async () =>
@@ -667,9 +930,9 @@ async function runGroupFeed(feed, ctx) {
 
     // FaR: better than the best of everyone on the list. Judged in the order the results were entered, starting
     // from the official bests (WCA API) and what was already saved for this competition.
-    const needOfficial = (wantFar || wantStats) && candidates.some((c) => c.post);
+    const needOfficial = (wantFar || wantStats || wantAvatars) && candidates.some((c) => c.post);
     if (needOfficial) official = official || (await loadOfficialBests([...members.keys()]));
-    if (needOfficial && !official.complete) {
+    if (needOfficial && !official.complete && (wantFar || wantStats)) {
       console.warn(`[${feed.id}] could not read everyone's official bests, so this run leaves out FaR and the rank lines`);
     }
     if (wantFar && needOfficial) {
@@ -693,8 +956,9 @@ async function runGroupFeed(feed, ctx) {
       }
     }
 
-    // Rank in the list and the change in Sum of Ranks / Kinch position, with the site's own ranking code.
-    // Judged in the order the results were entered: official bests + everything seen lately + this run's results.
+    // Rank in the list, and the change in Sum of Ranks / Kinch / the event ranking (value and position), with the
+    // site's own ranking code. Judged in the order the results were entered:
+    // official bests + everything seen lately + this run's results.
     if (wantStats && needOfficial && official.complete) {
       const core = await loadRankingsCore();
       if (core) {
@@ -716,13 +980,40 @@ async function runGroupFeed(feed, ctx) {
         for (const rg of [...resultGroups.values()].sort((a, b) => a.at - b.at)) {
           const toPost = rg.items.filter((c) => c.post);
           const before = toPost.length ? snapshotOf(core.computeRankings(peopleNow(), events)) : null;
+          // The personal best each result replaces (null when the person had none in that event).
+          const replaced = new Map(
+            toPost.map((c) => {
+              const evs = state.get(c.wcaId);
+              const rec = evs && evs[c.round.eventId];
+              return [c, rec ? rec[c.type] : null];
+            })
+          );
           for (const c of rg.items) applyResult(state, c.wcaId, c.round.eventId, c.type, c.value);
           if (!toPost.length) continue;
           const after = snapshotOf(core.computeRankings(peopleNow(), events));
-          const stats = { eventRank: {}, sor: {}, kinch: { from: before.kinch.get(rg.wcaId), to: after.kinch.get(rg.wcaId) } };
+          const id = rg.wcaId;
+          const stats = {
+            eventRank: {},
+            sor: {},
+            pr: {},
+            kinch: {
+              pos: { from: before.kinch.get(id), to: after.kinch.get(id) },
+              score: { from: before.kinchScore.get(id), to: after.kinchScore.get(id) },
+            },
+          };
           for (const c of toPost) {
-            stats.eventRank[c.type] = after.eventRank.get(`${c.round.eventId}|${c.type}|${rg.wcaId}`);
-            stats.sor[c.type] = { from: before.sor[c.type].get(rg.wcaId), to: after.sor[c.type].get(rg.wcaId) };
+            const rankKey = `${c.round.eventId}|${c.type}|${id}`;
+            stats.eventRank[c.type] = after.eventRank.get(rankKey);
+            stats.sor[c.type] = {
+              pos: { from: before.sor[c.type].get(id), to: after.sor[c.type].get(id) },
+              total: { from: before.sorTotal[c.type].get(id), to: after.sorTotal[c.type].get(id) },
+            };
+            stats.pr[c.type] = {
+              previous: replaced.get(c),
+              now: c.value,
+              posFrom: before.eventRank.get(rankKey),
+              posTo: after.eventRank.get(rankKey),
+            };
             c.stats = stats;
           }
         }
@@ -748,13 +1039,16 @@ async function runGroupFeed(feed, ctx) {
 
     await savePings(silentRows);
     silent += silentRows.length;
+    let compInfo = null; // the competition's name and flag, looked up once and only if something is posted
     for (const g of [...groups.values()].sort((a, b) => a.at - b.at)) {
       if (posted >= maxPosts) {
         held++;
         continue;
       }
+      if (!compInfo) compInfo = { name: detail.name, flag: competitionFlag(await getCompetitionCountry(detail.wcaId)) };
       const discordId = feed.discordIds && feed.discordIds[g.wcaId];
-      const ok = await deliver(ctx, groupMessage(feed, detail.name, g, nameOf), discordId ? [String(discordId)] : []);
+      const avatar = wantAvatars && official ? official.avatars.get(g.wcaId) || null : null;
+      const ok = await deliver(ctx, groupMessage(feed, compInfo, g, nameOf, avatar), discordId ? [String(discordId)] : []);
       if (ok) {
         posted++;
         await savePings(g.rows);
@@ -768,9 +1062,9 @@ async function runGroupFeed(feed, ctx) {
   );
 }
 
-const recordsQuery = (withCompetition) =>
+const recordsQuery = (rich) =>
   `{ recentRecords { tag type attemptResult result { id enteredAt attempts { result } person { wcaId name country { iso2 } } ` +
-  `round { id name competitionEvent { ${withCompetition ? 'competition { name } ' : ''}event { id name } } } } } }`;
+  `round { id name ${rich ? 'number ' : ''}competitionEvent { ${rich ? 'competition { name wcaId } ' : ''}event { id name } } } } } }`;
 
 async function runRecordsFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
@@ -778,23 +1072,47 @@ async function runRecordsFeed(feed, ctx) {
   const tags = new Set(feed.tags || ['NR', 'CR', 'WR']);
   const countries = new Set((feed.countries || []).map((c) => c.toUpperCase()));
   const worldwideTags = new Set(feed.worldwideTags || []); // these tags are announced whatever the person's country
+  const wantAvatars = feed.avatars !== false;
 
   let r = await live(recordsQuery(true));
   if (!r.data) {
-    console.warn(`[${feed.id}] the competition name is not available on records; continuing without it`);
+    console.warn(
+      `[${feed.id}] the competition name, round number or competition id is not available on records (${JSON.stringify(r.errors || r).slice(0, 200)}); continuing without them`
+    );
     r = await live(recordsQuery(false));
   }
   if (!r.data || !r.data.recentRecords) throw new Error(`recentRecords failed: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
 
-  const wanted = r.data.recentRecords.filter((item) => {
+  const all = r.data.recentRecords;
+  const tagCounts = {};
+  let newest = 0;
+  for (const item of all) {
+    tagCounts[item.tag] = (tagCounts[item.tag] || 0) + 1;
+    newest = Math.max(newest, Date.parse(item.result && item.result.enteredAt) || 0);
+  }
+  console.log(
+    `[${feed.id}] WCA Live's recent list: ${all.length} records (${Object.entries(tagCounts).map(([t, n]) => `${t} ${n}`).join(', ') || 'none'}); ` +
+      `newest entered ${newest ? new Date(newest).toISOString() : 'unknown'}`
+  );
+
+  const skippedCountries = new Map();
+  const wanted = all.filter((item) => {
     const person = item.result && item.result.person;
     if (!person || !tags.has(item.tag)) return false;
-    if (countries.size && !worldwideTags.has(item.tag) && !(person.country && countries.has(person.country.iso2.toUpperCase()))) {
-      return false;
+    if (item.attemptResult <= 0) return false;
+    if (countries.size && !worldwideTags.has(item.tag)) {
+      const iso = person.country && person.country.iso2 ? person.country.iso2.toUpperCase() : '??';
+      if (!countries.has(iso)) {
+        skippedCountries.set(iso, (skippedCountries.get(iso) || 0) + 1);
+        return false;
+      }
     }
-    return item.attemptResult > 0;
+    return true;
   });
-  console.log(`[${feed.id}] ${wanted.length} matching records in WCA Live's recent list`);
+  console.log(
+    `[${feed.id}] ${wanted.length} match the tags and countries` +
+      (skippedCountries.size ? `; skipped by country: ${[...skippedCountries].map(([c, n]) => `${c} ${n}`).join(', ')}` : '')
+  );
 
   const since = encodeURIComponent(new Date(Date.now() - 45 * 86400000).toISOString());
   const existing = await loadPingsSafe(feed.id, `&created_at=gte.${since}`);
@@ -804,12 +1122,16 @@ async function runRecordsFeed(feed, ctx) {
   let posted = 0;
   let silent = 0;
   let held = 0;
+  let already = 0;
   const silentRows = [];
   const toPost = new Map(); // result id -> { items, rows }
   for (const item of wanted) {
     const res = item.result;
     const key = keyOf(res.id, item.type, item.attemptResult);
-    if (seen.has(key)) continue;
+    if (seen.has(key)) {
+      already++;
+      continue;
+    }
     seen.add(key);
     const entered = Date.parse(res.enteredAt);
     const recent = Number.isNaN(entered) || Date.now() - entered <= maxAgeMs;
@@ -842,7 +1164,12 @@ async function runRecordsFeed(feed, ctx) {
       held++;
       continue;
     }
-    const ok = await deliver(ctx, recordMessage(feed, entry.items), []);
+    const res = entry.items[0].result;
+    const person = wantAvatars && res.person.wcaId ? await getPerson(res.person.wcaId) : null;
+    const comp = res.round.competitionEvent.competition;
+    const country = comp && comp.wcaId ? await getCompetitionCountry(comp.wcaId) : '';
+    const message = recordMessage(feed, entry.items, { avatar: person && person.avatar, competitionFlag: competitionFlag(country) });
+    const ok = await deliver(ctx, message, []);
     if (ok) {
       posted++;
       await savePings(entry.rows);
@@ -851,7 +1178,8 @@ async function runRecordsFeed(feed, ctx) {
     }
   }
   console.log(
-    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
+    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted}, ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently (older than ${Math.round(maxAgeMs / 60000)} min), ` +
+      `held back ${held}, ${already} already announced`
   );
 }
 
@@ -873,7 +1201,11 @@ async function main() {
     const webhook = webhooks[feed.id];
     if (!DRY_RUN) {
       if (!webhook) {
-        console.warn(`[${feed.id}] no webhook for this feed in DISCORD_WEBHOOKS: skipped`);
+        console.error(
+          `[${feed.id}] no webhook for this feed in DISCORD_WEBHOOKS (it has: ${Object.keys(webhooks).join(', ') || 'nothing'}): skipped. ` +
+            `Add "${feed.id}" to the secret, or set "enabled": false for this feed`
+        );
+        failed = true;
         continue;
       }
       if (!/^https:\/\/(canary\.|ptb\.)?discord(app)?\.com\/api\/webhooks\//.test(webhook)) {
@@ -896,8 +1228,8 @@ async function main() {
     const ctx = { feedId: feed.id, webhook, roleId };
     try {
       if (TEST_MESSAGE) {
-        const text = `✅ Live bot test for the **${feed.id}** feed. A real ping looks like this:\n${sampleMessage(feed)}`;
-        const ok = await deliver(ctx, text, []);
+        const sample = sampleMessage(feed);
+        const ok = await deliver(ctx, { content: `✅ Live bot test for the **${feed.id}** feed. A real ping looks like this:`, embeds: sample.embeds }, []);
         console.log(`[${feed.id}] test message ${DRY_RUN ? 'printed' : ok ? 'sent' : 'FAILED'}`);
         if (!ok) failed = true;
         continue;
@@ -920,4 +1252,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, formatValue, formatMultiBlind, formatAttempts, escapeMd };
+module.exports = { main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
