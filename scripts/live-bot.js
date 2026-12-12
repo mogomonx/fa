@@ -280,6 +280,13 @@ function flagEmoji(iso2) {
 // WCA uses X-codes (XA, XE, ...) for multi-country competitions: there is no flag for those.
 const competitionFlag = (iso2) => (iso2 && iso2[0].toUpperCase() !== 'X' ? flagEmoji(iso2) : '');
 
+// Links in the embeds: the name goes to the WCA profile, the title to the round on WCA Live.
+const profileUrl = (wcaId) => (wcaId && /^\d{4}[A-Z]{4}\d{2}$/.test(wcaId) ? `https://www.worldcubeassociation.org/persons/${wcaId}` : null);
+const roundUrl = (competitionId, roundId) =>
+  competitionId && roundId ? `https://live.worldcubeassociation.org/competitions/${competitionId}/rounds/${roundId}` : null;
+// A person's results from one poll share a message; Discord allows 10 embeds, and a result takes up to 2 (top + stats card).
+const CARDS_PER_MESSAGE = 5;
+
 function ordinal(n) {
   const v = n % 100;
   if (v >= 11 && v <= 13) return `${n}th`;
@@ -352,9 +359,11 @@ function topEmbed(feed, o) {
   const at = achievedLine(o.flag, o.competitionName, o.roundLabel);
   if (at) parts.push(at);
   const embed = { color: o.color, title: o.title.slice(0, 256), description: parts.join('\n').slice(0, 4000) };
+  if (o.titleUrl) embed.url = o.titleUrl;
   if (o.authorName) {
     embed.author = { name: String(o.authorName).slice(0, 250) };
     if (o.avatar) embed.author.icon_url = o.avatar;
+    if (o.authorUrl) embed.author.url = o.authorUrl;
   }
   return embed;
 }
@@ -366,6 +375,15 @@ function farLine(feed, eventId, type, far, multi, nameOf) {
   const previous = far.previous ? `${formatValue(eventId, type, far.previous.value)} by ${escapeMd(nameOf(far.previous.wcaId))}` : '';
   if (far.tie) return `**Ties ${recordLabel(feed)}**${kind}${previous ? ` · ${previous}` : ''}`;
   return `**${recordLabel(feed)}**${kind}${previous ? ` · was ${previous}` : ''}`;
+}
+
+// "⬆️ Passed A, B and C" (up to 3 names, then "+N more"); the ids come from the stats worked out in runGroupFeed.
+function passedLine(feed, eventId, type, ids, multi, nameOf) {
+  if (!ids || !ids.length) return '';
+  const names = ids.slice(0, 3).map((id) => `**${escapeMd(nameOf(id))}**`);
+  const rest = ids.length - names.length;
+  const list = rest > 0 ? `${names.join(', ')} +${rest} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+  return `⬆️ Passed ${list}${multi ? ` (${typeLabel(eventId, type)})` : ''}`;
 }
 
 // Change helpers: { n, text }. Positive n is always an improvement (green), negative a loss (red).
@@ -439,15 +457,22 @@ function statsEmbed(feed, g, color) {
 }
 
 // A group ping: the top card, plus the stats card when the ranking numbers could be worked out.
-function groupMessage(feed, comp, g, nameOf = (id) => id, avatar = null) {
+// opts.noAuthor: the second and later results of one person in a message leave out the name and avatar.
+function groupMessage(feed, comp, g, nameOf = (id) => id, avatar = null, opts = {}) {
   const color = embedColor(feed, g.entries.map((e) => e.tag));
   const multi = g.entries.length > 1;
   const notes = g.entries.map((e) => farLine(feed, g.round.eventId, e.type, e.far, multi, nameOf)).filter(Boolean);
+  for (const e of g.entries) {
+    const line = passedLine(feed, g.round.eventId, e.type, g.stats && g.stats.passed && g.stats.passed[e.type], multi, nameOf);
+    if (line) notes.push(line);
+  }
   const embeds = [
     topEmbed(feed, {
       color,
-      authorName: g.name,
-      avatar,
+      authorName: opts.noAuthor ? null : g.name,
+      authorUrl: profileUrl(g.wcaId),
+      titleUrl: roundUrl(comp && comp.id, g.round.id),
+      avatar: opts.noAuthor ? null : avatar,
       title: titleOf(feed, g.round.eventId, g.round.eventName, g.entries),
       notes,
       eventId: g.round.eventId,
@@ -477,6 +502,8 @@ function recordMessage(feed, items, extra = {}) {
       topEmbed(feed, {
         color: embedColor(feed, entries.map((e) => e.tag)),
         authorName: `${flag} ${person.name || ''}`.trim(),
+        authorUrl: profileUrl(person.wcaId),
+        titleUrl: roundUrl(ce.competition && ce.competition.id, res.round.id),
         avatar: extra.avatar || null,
         title: titleOf(feed, ce.event.id, ce.event.name, entries),
         notes: [],
@@ -544,10 +571,14 @@ function describeMessage(content, embeds) {
   return lines.join('\n');
 }
 
-// message: { content?, embeds? }. The role / person pings go in the message text, which is what Discord notifies on.
-async function deliver(ctx, message, mentionIds) {
+// message: { content?, embeds?, ping? }. The role / person pings go in the message text, which is what Discord notifies on.
+// ping: false sends the message without pinging anyone (for overviews and other quiet messages).
+async function deliver(ctx, message, mentionIdsIn) {
+  const quiet = message.ping === false;
+  const mentionIds = quiet ? [] : mentionIdsIn;
+  const roleId = quiet ? null : ctx.roleId;
   const pings = [];
-  if (ctx.roleId) pings.push(`<@&${ctx.roleId}>`);
+  if (roleId) pings.push(`<@&${roleId}>`);
   for (const id of mentionIds) pings.push(`<@${id}>`);
   const content = [pings.join(' '), message.content].filter(Boolean).join(' ');
   const embeds = message.embeds || [];
@@ -557,7 +588,7 @@ async function deliver(ctx, message, mentionIds) {
   }
   const allowed = { parse: [] };
   if (mentionIds.length) allowed.users = mentionIds;
-  if (ctx.roleId) allowed.roles = [ctx.roleId];
+  if (roleId) allowed.roles = [roleId];
   const payload = { embeds, allowed_mentions: allowed };
   if (content) payload.content = content;
   const ok = await postDiscord(ctx.webhook, payload);
@@ -980,6 +1011,21 @@ async function runGroupFeed(feed, ctx) {
         for (const rg of [...resultGroups.values()].sort((a, b) => a.at - b.at)) {
           const toPost = rg.items.filter((c) => c.post);
           const before = toPost.length ? snapshotOf(core.computeRankings(peopleNow(), events)) : null;
+          // Groupmates this result passes: ahead of the person before, behind the new result (only for a PR that replaces one).
+          const passed = new Map(
+            toPost.map((c) => {
+              const prev = (state.get(c.wcaId) && state.get(c.wcaId)[c.round.eventId] && state.get(c.wcaId)[c.round.eventId][c.type]) || null;
+              const ids = [];
+              if (prev > 0) {
+                for (const other of members.keys()) {
+                  if (other === c.wcaId) continue;
+                  const v = state.get(other) && state.get(other)[c.round.eventId] && state.get(other)[c.round.eventId][c.type];
+                  if (v > 0 && v < prev && c.value < v) ids.push([other, v]);
+                }
+              }
+              return [c, ids.sort((a, b) => a[1] - b[1]).map((x) => x[0])];
+            })
+          );
           // The personal best each result replaces (null when the person had none in that event).
           const replaced = new Map(
             toPost.map((c) => {
@@ -996,6 +1042,7 @@ async function runGroupFeed(feed, ctx) {
             eventRank: {},
             sor: {},
             pr: {},
+            passed: {},
             kinch: {
               pos: { from: before.kinch.get(id), to: after.kinch.get(id) },
               score: { from: before.kinchScore.get(id), to: after.kinchScore.get(id) },
@@ -1004,6 +1051,7 @@ async function runGroupFeed(feed, ctx) {
           for (const c of toPost) {
             const rankKey = `${c.round.eventId}|${c.type}|${id}`;
             stats.eventRank[c.type] = after.eventRank.get(rankKey);
+            stats.passed[c.type] = passed.get(c);
             stats.sor[c.type] = {
               pos: { from: before.sor[c.type].get(id), to: after.sor[c.type].get(id) },
               total: { from: before.sorTotal[c.type].get(id), to: after.sorTotal[c.type].get(id) },
@@ -1039,21 +1087,35 @@ async function runGroupFeed(feed, ctx) {
 
     await savePings(silentRows);
     silent += silentRows.length;
-    let compInfo = null; // the competition's name and flag, looked up once and only if something is posted
+    // One message per person per poll: all of a person's new results at this competition go together.
+    const byPerson = new Map();
     for (const g of [...groups.values()].sort((a, b) => a.at - b.at)) {
+      if (!byPerson.has(g.wcaId)) byPerson.set(g.wcaId, []);
+      byPerson.get(g.wcaId).push(g);
+    }
+    const messages = [];
+    for (const list of byPerson.values()) {
+      for (let i = 0; i < list.length; i += CARDS_PER_MESSAGE) messages.push(list.slice(i, i + CARDS_PER_MESSAGE));
+    }
+    messages.sort((a, b) => a[0].at - b[0].at);
+    let compInfo = null; // the competition's name and flag, looked up once and only if something is posted
+    for (const chunk of messages) {
       if (posted >= maxPosts) {
         held++;
         continue;
       }
-      if (!compInfo) compInfo = { name: detail.name, flag: competitionFlag(await getCompetitionCountry(detail.wcaId)) };
-      const discordId = feed.discordIds && feed.discordIds[g.wcaId];
-      const avatar = wantAvatars && official ? official.avatars.get(g.wcaId) || null : null;
-      const ok = await deliver(ctx, groupMessage(feed, compInfo, g, nameOf, avatar), discordId ? [String(discordId)] : []);
+      if (!compInfo) compInfo = { id: detail.id, name: detail.name, flag: competitionFlag(await getCompetitionCountry(detail.wcaId)) };
+      const wcaId = chunk[0].wcaId;
+      const discordId = feed.discordIds && feed.discordIds[wcaId];
+      const avatar = wantAvatars && official ? official.avatars.get(wcaId) || null : null;
+      const embeds = [];
+      chunk.forEach((g, i) => embeds.push(...groupMessage(feed, compInfo, g, nameOf, avatar, { noAuthor: i > 0 }).embeds));
+      const ok = await deliver(ctx, { embeds }, discordId ? [String(discordId)] : []);
       if (ok) {
         posted++;
-        await savePings(g.rows);
+        for (const g of chunk) await savePings(g.rows);
       } else {
-        console.error(`[${feed.id}] could not post for ${g.wcaId}; it will be retried next run`);
+        console.error(`[${feed.id}] could not post for ${wcaId}; it will be retried next run`);
       }
     }
   }
@@ -1064,7 +1126,7 @@ async function runGroupFeed(feed, ctx) {
 
 const recordsQuery = (rich) =>
   `{ recentRecords { tag type attemptResult result { id enteredAt attempts { result } person { wcaId name country { iso2 } } ` +
-  `round { id name ${rich ? 'number ' : ''}competitionEvent { ${rich ? 'competition { name wcaId } ' : ''}event { id name } } } } } }`;
+  `round { id name ${rich ? 'number ' : ''}competitionEvent { ${rich ? 'competition { id name wcaId } ' : ''}event { id name } } } } } }`;
 
 async function runRecordsFeed(feed, ctx) {
   const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
@@ -1198,7 +1260,6 @@ async function main() {
   let failed = false;
   for (const feed of config.feeds || []) {
     if (feed.enabled === false) continue;
-    if (process.env.ONLY_FEED && feed.id !== process.env.ONLY_FEED) continue;
     const webhook = webhooks[feed.id];
     if (!DRY_RUN) {
       if (!webhook) {
@@ -1253,4 +1314,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
+module.exports = { deliver, main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
