@@ -4,6 +4,7 @@ name: Live PR bot
 # or by hand from the Actions tab. Tick "dry_run" to see what would be posted without posting or saving anything.
 # Tick "test_message" to send one sample ping to every enabled feed's channel (checks the webhooks) and stop.
 # Tick "weekend_overview" to run only the weekend overview now, for the most recent Friday-Sunday.
+# Tick "upcoming_preview" to run only the upcoming-competition preview now, for the next competition day (saves nothing).
 # Tick "overviews_only" to run only the round overviews (no PR messages, no weekend overview).
 on:
   workflow_dispatch:
@@ -18,6 +19,10 @@ on:
         default: false
       weekend_overview:
         description: "Run only the weekend overview now (most recent Friday-Sunday), whatever the day and time"
+        type: boolean
+        default: false
+      upcoming_preview:
+        description: "Run only the upcoming-competition preview now (next competition day), whatever the time; saves nothing"
         type: boolean
         default: false
       overviews_only:
@@ -86,6 +91,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           TEST_MESSAGE: ${{ inputs.test_message }}
           WEEKEND_OVERVIEW: ${{ inputs.weekend_overview }}
+          UPCOMING_PREVIEW: ${{ inputs.upcoming_preview }}
           OVERVIEWS_ONLY: ${{ inputs.overviews_only }}
           ONLY_FEED: ${{ inputs.only_feed }}
           MAX_POSTS: ${{ inputs.max_posts }}
