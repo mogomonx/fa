@@ -61,6 +61,10 @@ const MAX_POSTS_OVERRIDE = Number(process.env.MAX_POSTS) || 0;
 const TEST_MESSAGE = String(process.env.TEST_MESSAGE || '').toLowerCase() === 'true';
 // Manual testing: run only the weekend overview now (for the most recent Friday-Sunday), whatever the day and time.
 const FORCE_WEEKEND = String(process.env.WEEKEND_OVERVIEW || '').toLowerCase() === 'true';
+// Manual testing: only the round overviews (no PR messages, no weekend overview). With MAX_AGE_MINUTES it looks further back.
+const OVERVIEWS_ONLY = String(process.env.OVERVIEWS_ONLY || '').toLowerCase() === 'true';
+// Manual testing: run only this feed id (not case sensitive).
+const ONLY_FEED = String(process.env.ONLY_FEED || '').trim().toLowerCase();
 const RANKINGS_CORE = process.env.RANKINGS_CORE || path.join(__dirname, '..', 'docs', 'js', 'rankings-core.js');
 const ROUND_BATCH = 8;
 const COMPETITION_LIMIT = 300;
@@ -844,48 +848,83 @@ function applyResult(state, wcaId, eventId, type, value) {
 // Official bests of everyone on the list from the WCA API (as of the last results upload, so they do not
 // include a competition that is still running), and their avatars. If anyone cannot be read, `complete` is
 // false and no FaR is claimed.
+//
+// The reads are kept in a small file between runs (the workflow keeps it for 6 hours with actions/cache, path in
+// OFFICIAL_CACHE), because the WCA only changes them when results are published. Only a complete read is cached.
+function readOfficialCache(wcaIds) {
+  const file = process.env.OFFICIAL_CACHE;
+  if (!file || MAX_AGE_OVERRIDE) return null;
+  try {
+    const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Date.now() - c.fetchedAt > 8 * 3600000) return null;
+    if ([...wcaIds].sort().join() !== Object.keys(c.raw).sort().join()) return null;
+    console.log(`WCA API: using the official bests cached ${Math.round((Date.now() - c.fetchedAt) / 60000)} minutes ago`);
+    return c.raw;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeOfficialCache(raw) {
+  const file = process.env.OFFICIAL_CACHE;
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ fetchedAt: Date.now(), raw }));
+  } catch (e) {
+    console.warn(`Could not write the official bests cache (${e.message})`);
+  }
+}
+
 async function loadOfficialBests(wcaIds) {
+  const raw = readOfficialCache(wcaIds) || {}; // wcaId -> { name, avatar, records }
+  let complete = true;
+  const cached = Object.keys(raw).length > 0;
+  if (!cached) {
+    for (const wcaId of wcaIds) {
+      try {
+        const res = await request(
+          `${WCA_API}/persons/${encodeURIComponent(wcaId)}`,
+          { headers: { accept: 'application/json', 'user-agent': 'fa-live-bot' } },
+          `WCA API ${wcaId}`
+        );
+        if (!res.ok) {
+          complete = false;
+          console.warn(`WCA API: could not read ${wcaId} (HTTP ${res.status})`);
+          continue;
+        }
+        const data = await res.json();
+        raw[wcaId] = { name: (data.person && data.person.name) || null, avatar: avatarOf(data.person), records: data.personal_records || {} };
+      } catch (e) {
+        complete = false;
+        console.warn(`WCA API: could not read ${wcaId} (${e.message})`);
+      }
+      await sleep(400);
+    }
+    if (complete) writeOfficialCache(raw);
+  }
   const bests = new Map(); // "eventId|type" -> { value, wcaId }
   const names = new Map();
   const avatars = new Map();
   const people = new Map(); // wcaId -> { eventId: { single, average } }
-  let complete = true;
-  for (const wcaId of wcaIds) {
-    try {
-      const res = await request(
-        `${WCA_API}/persons/${encodeURIComponent(wcaId)}`,
-        { headers: { accept: 'application/json', 'user-agent': 'fa-live-bot' } },
-        `WCA API ${wcaId}`
-      );
-      if (!res.ok) {
-        complete = false;
-        console.warn(`WCA API: could not read ${wcaId} (HTTP ${res.status})`);
-        continue;
+  for (const [wcaId, entry] of Object.entries(raw)) {
+    if (entry.name) names.set(wcaId, entry.name);
+    if (entry.avatar) avatars.set(wcaId, entry.avatar);
+    const own = {};
+    people.set(wcaId, own);
+    for (const [eventId, rec] of Object.entries(entry.records)) {
+      own[eventId] = {
+        single: (rec && rec.single && rec.single.best) || null,
+        average: (rec && rec.average && rec.average.best) || null,
+      };
+      for (const type of ['single', 'average']) {
+        const value = rec && rec[type] && rec[type].best;
+        if (!(value > 0)) continue;
+        const key = `${eventId}|${type}`;
+        const current = bests.get(key);
+        if (!current || value < current.value) bests.set(key, { value, wcaId });
       }
-      const data = await res.json();
-      if (data.person && data.person.name) names.set(wcaId, data.person.name);
-      const avatar = avatarOf(data.person);
-      if (avatar) avatars.set(wcaId, avatar);
-      const own = {};
-      people.set(wcaId, own);
-      for (const [eventId, rec] of Object.entries(data.personal_records || {})) {
-        own[eventId] = {
-          single: (rec && rec.single && rec.single.best) || null,
-          average: (rec && rec.average && rec.average.best) || null,
-        };
-        for (const type of ['single', 'average']) {
-          const value = rec && rec[type] && rec[type].best;
-          if (!(value > 0)) continue;
-          const key = `${eventId}|${type}`;
-          const current = bests.get(key);
-          if (!current || value < current.value) bests.set(key, { value, wcaId });
-        }
-      }
-    } catch (e) {
-      complete = false;
-      console.warn(`WCA API: could not read ${wcaId} (${e.message})`);
     }
-    await sleep(400);
   }
   return { bests, names, avatars, people, complete };
 }
@@ -1292,6 +1331,12 @@ async function runGroupFeed(feed, ctx) {
 
     const fields = await loadSchemaFields();
     const resultsByRound = await loadRoundResults(detail.rounds, fields);
+    if (OVERVIEWS_ONLY) {
+      const competitorNames = new Map(detail.competitors.filter((c) => c.wcaId).map((c) => [c.wcaId.toUpperCase(), c.name]));
+      const nameHere = (id) => members.get(id) || competitorNames.get(id) || id;
+      overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameHere, fields);
+      continue;
+    }
     const silentRows = [];
     const candidates = [];
     for (const round of detail.rounds) {
@@ -1349,6 +1394,35 @@ async function runGroupFeed(feed, ctx) {
     if (needOfficial) official = official || (await loadOfficialBests([...members.keys()]));
     if (needOfficial && !official.complete && (wantFar || wantStats)) {
       console.warn(`[${feed.id}] could not read everyone's official bests, so this run leaves out FaR and the rank lines`);
+    }
+    // A tag from WCA Live is only trusted if the result also beats what is known about the person from other competitions:
+    // the official bests (the WCA lags by days after a competition) and what this bot announced or saw in the last 3 weeks.
+    // Otherwise a PR from a competition whose results are not published yet would make a slower result look like a PR.
+    if (needOfficial && official.complete && feed.verifyPersonalBests !== false) {
+      const known = new Map();
+      const learn = (id, eventId, type, value) => {
+        if (!(value > 0)) return;
+        const k = `${id}|${eventId}|${type}`;
+        if (!(known.get(k) > 0) || value < known.get(k)) known.set(k, value);
+      };
+      for (const [id, evs] of official.people) {
+        for (const [eventId, rec] of Object.entries(evs)) {
+          learn(id, eventId, 'single', rec.single);
+          learn(id, eventId, 'average', rec.average);
+        }
+      }
+      for (const r of await getSaved()) if (r.wca_id) learn(r.wca_id, r.event_id, r.type, r.value);
+      let stale = 0;
+      for (const c of candidates) {
+        if (!c.post) continue;
+        const b = known.get(`${c.wcaId}|${c.round.eventId}|${c.type}`);
+        if (b > 0 && c.value >= b) {
+          c.post = false;
+          silentRows.push(c.row);
+          stale++;
+        }
+      }
+      if (stale) console.log(`[${feed.id}] ${stale} result(s) tagged by WCA Live are not better than what is already known for the person; saved silently`);
     }
     if (wantFar && needOfficial) {
       if (official.complete) {
@@ -1643,9 +1717,13 @@ async function main() {
   console.log(`Live bot${DRY_RUN ? ' (DRY RUN: nothing is sent or saved)' : ''}`);
 
   let failed = false;
+  let feedsRun = 0;
+  if (ONLY_FEED) console.log(`Only running the feed "${ONLY_FEED}" (the other feeds are skipped)`);
+  if (OVERVIEWS_ONLY) console.log('Only round overviews (no PR messages, no weekend overview)');
   for (const feed of config.feeds || []) {
     if (feed.enabled === false) continue;
-    if (process.env.ONLY_FEED && feed.id !== process.env.ONLY_FEED) continue;
+    if (ONLY_FEED && feed.id.toLowerCase() !== ONLY_FEED) continue;
+    feedsRun++;
     const webhook = webhooks[feed.id];
     if (!DRY_RUN) {
       if (!webhook) {
@@ -1688,13 +1766,17 @@ async function main() {
       }
       if (feed.type === 'group') {
         await runGroupFeed(feed, ctx);
-        await runWeekendOverview(feed, ctx, false);
+        if (!OVERVIEWS_ONLY) await runWeekendOverview(feed, ctx, false);
       } else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
       else console.warn(`[${feed.id}] unknown feed type "${feed.type}"`);
     } catch (e) {
       failed = true;
       console.error(`[${feed.id}] failed: ${e.message}`);
     }
+  }
+  if (ONLY_FEED && !feedsRun) {
+    console.error(`No enabled feed is called "${ONLY_FEED}" (feeds: ${(config.feeds || []).map((f) => f.id).join(', ')})`);
+    failed = true;
   }
   if (failed) process.exitCode = 1;
 }
