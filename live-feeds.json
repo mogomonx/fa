@@ -11,8 +11,9 @@
       "maxAgeMinutes": 180,
       "maxPostsPerRun": 40,
       "discordIds": {},
-      "enabled": true
       "weekendOverview": { "upcomingUrl": "https://xqneepovezwhsbiqggdv.supabase.co/storage/v1/object/sign/list-data/019d3c30-eb51-4f53-bcb5-949ca76ad24b/upcoming.json?token=eyJraWQiOiI4MTU5ZWIzMC0yYmFjLTRmMGEtOGQzNC0wN2Q1NDg2N2ExZWEiLCJhbGciOiJIUzUxMiJ9.eyJ1cmwiOiJsaXN0LWRhdGEvMDE5ZDNjMzAtZWI1MS00ZjUzLWJjYjUtOTQ5Y2E3NmFkMjRiL3VwY29taW5nLmpzb24iLCJzY29wZSI6ImRvd25sb2FkIiwiaWF0IjoxNzk3MTE5ODEzLCJleHAiOjI0Mjc4Mzk4MTN9.bwT_JEMzZK0c3zbbzfXBvxCifrpmji7O6sjnRpRuSklirI0z2raKrhvxML3D8bZoUqF0deX5L9d85d4FnrzOLw" }
+      "enabled": true
+    
     },
     {
       "id": "oceania",
