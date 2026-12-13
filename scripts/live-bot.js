@@ -1149,7 +1149,8 @@ function packMessages(embeds) {
 
 async function loadUpcoming(url) {
   const headers = { accept: 'application/json' };
-  if (SUPABASE_URL && url.startsWith(SUPABASE_URL) && SERVICE_KEY) {
+  // A signed or public address needs no key; the plain /object/<bucket>/... address is read with the service key.
+  if (SUPABASE_URL && url.startsWith(SUPABASE_URL) && SERVICE_KEY && !/token=|\/object\/(sign|public)\//.test(url)) {
     headers.apikey = SERVICE_KEY;
     if (SERVICE_KEY.startsWith('eyJ')) headers.authorization = `Bearer ${SERVICE_KEY}`;
   }
@@ -1707,7 +1708,15 @@ async function runRecordsFeed(feed, ctx) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const config = JSON.parse(fs.readFileSync(FEEDS_FILE, 'utf8'));
+  const feedsText = fs.readFileSync(FEEDS_FILE, 'utf8');
+  let config;
+  try {
+    config = JSON.parse(feedsText);
+  } catch (e) {
+    const at = Number((/position (\d+)/.exec(e.message) || [])[1]);
+    const line = Number.isFinite(at) ? feedsText.slice(0, at).split('\n').length : '?';
+    throw new Error(`live-feeds.json is not valid JSON (${e.message}); look near line ${line}, usually a missing or extra comma`);
+  }
   let webhooks = {};
   try {
     webhooks = JSON.parse(process.env.DISCORD_WEBHOOKS || '{}');
