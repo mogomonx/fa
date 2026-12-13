@@ -73,3 +73,5 @@ revoke all on function public.trigger_live_poll() from public, anon, authenticat
 -- Check that it fires:   select status_code, content from net._http_response order by created desc limit 5;   (204 = success)
 -- Stop it:               select cron.unschedule('live-poll');
 -- Run one poll by hand:  select public.trigger_live_poll();
+
+alter table public.live_pings add column if not exists far boolean default false;
