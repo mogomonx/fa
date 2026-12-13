@@ -13,12 +13,21 @@
  * Every ping is a Discord embed:
  *   - top card:    avatar + name, "2x2 PR SINGLE: 2.00", the solves (best green, worst red), "Achieved at: flag competition round"
  *   - bottom card: (group feeds only) "5th in FA", then SOR / KINCH / PR INCREASE rows, each with a value change and a position change
+ *                  (PR INCREASE also shows the improvement in percent, for example "+0.35 (4.2%)")
  * The coloured parts are Discord "ansi" code blocks. Optional feed settings in live-feeds.json:
  *   "colors": false         plain code blocks, no colours (if a phone does not show them)
  *   "embedColor": "#RRGGBB" the stripe on the left of the embeds (default: green for PRs, gold for records)
  *   "avatars": false        do not look up WCA avatars
  *   "groupName": "FA"       how the group is called in "5th in FA" (default: the list slug in capitals)
  *   "recordLabel": "FaR"    how a group record is called (default: FaR for a short name, "<name> record" otherwise)
+ *
+ * Quiet messages (no ping) of a group feed:
+ *   - round overviews:  when a round has finished, the group members ranked by place in the round, with a footer such as
+ *                       "4 PRs · 1 NR · 5 advancing"
+ *   - weekend overview: Monday morning, a header with the tally of PRs / NRs / FaRs / podiums, every member's results per
+ *                       competition (with a line for whoever got the most PRs there) and the next upcoming competitions
+ *   - upcoming preview: 8am the day before a competition starts, the competition with its events and who is going
+ *                       (competitions that start on the same day share one post)
  *
  * Environment:
  *   SUPABASE_URL, SUPABASE_SERVICE_KEY   repository secrets (already used by the other workflows)
@@ -28,6 +37,8 @@
  *                                        (a real run then posts old results again; a dry run only prints them)
  *   MAX_POSTS=3                          manual testing: post at most this many messages per feed
  *   TEST_MESSAGE=true                    only send a sample message to each feed's channel, then stop
+ *   UPCOMING_PREVIEW=true                manual testing: only the upcoming preview, now, for the next competition day
+ *                                        (nothing is saved or checked, so it never blocks the real preview)
  *   LIVE_COMPETITION_IDS="11886,11900"   extra WCA Live competition ids to check (optional)
  *
  * Rules that keep it quiet and safe:
@@ -65,6 +76,8 @@ const MAX_POSTS_OVERRIDE = Number(process.env.MAX_POSTS) || 0;
 const TEST_MESSAGE = String(process.env.TEST_MESSAGE || '').toLowerCase() === 'true';
 // Manual testing: run only the weekend overview now (for the most recent Friday-Sunday), whatever the day and time.
 const FORCE_WEEKEND = String(process.env.WEEKEND_OVERVIEW || '').toLowerCase() === 'true';
+// Manual testing: run only the upcoming preview now, for the next competition day, whatever the day and time.
+const FORCE_PREVIEW = String(process.env.UPCOMING_PREVIEW || '').toLowerCase() === 'true';
 // Manual testing: only the round overviews (no PR messages, no weekend overview). With MAX_AGE_MINUTES it looks further back.
 const OVERVIEWS_ONLY = String(process.env.OVERVIEWS_ONLY || '').toLowerCase() === 'true';
 // Manual testing: run only this feed id (not case sensitive).
@@ -303,6 +316,9 @@ function ordinal(n) {
   return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
 }
 
+// "1 PR", "4 PRs"
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 const groupLabel = (feed) => feed.groupName || String((feed.lists && feed.lists[0]) || 'group').toUpperCase();
 function recordLabel(feed) {
   if (feed.recordLabel) return feed.recordLabel;
@@ -411,10 +427,12 @@ function scoreChange(from, to) {
   const d = Math.round((to - from) * 100) / 100;
   return { n: d, text: `${d >= 0 ? '+' : '-'}${Math.abs(d).toFixed(2)}` };
 }
-// How much better the new personal best is than the one before it ("+0.35"); null when there was none.
+// How much better the new personal best is than the one before it ("+0.35 (4.2%)"); null when there was none.
+// Multi-blind has no percentage (points and time do not make one number).
 function improvementOf(eventId, type, previous, now) {
   if (!(previous > 0) || !(now > 0)) return null;
   const sign = (d) => (d >= 0 ? '+' : '-');
+  const pct = (d) => ` (${((Math.abs(d) / previous) * 100).toFixed(1)}%)`;
   if (eventId === '333mbf') {
     const points = (v) => 99 - (Math.floor(v / 10000000) % 100);
     const seconds = (v) => Math.floor(v / 100) % 100000;
@@ -425,15 +443,23 @@ function improvementOf(eventId, type, previous, now) {
   }
   const d = previous - now;
   if (eventId === '333fm') {
-    return { n: d, text: type === 'average' ? `${sign(d)}${(Math.abs(d) / 100).toFixed(2)}` : `${sign(d)}${Math.abs(d)}` };
+    return { n: d, text: (type === 'average' ? `${sign(d)}${(Math.abs(d) / 100).toFixed(2)}` : `${sign(d)}${Math.abs(d)}`) + pct(d) };
   }
-  return { n: d, text: `${sign(d)}${formatCentiseconds(Math.abs(d))}` };
+  return { n: d, text: `${sign(d)}${formatCentiseconds(Math.abs(d))}${pct(d)}` };
 }
 
-function statRow(useColor, label, value, position) {
-  const v = value || { n: 0, text: '—' };
-  const p = position || { n: 0, text: '—' };
-  return label.padEnd(14) + paint(useColor, deltaColor(v.n), v.text.padStart(8)) + paint(useColor, deltaColor(p.n), p.text.padStart(13));
+function statEntry(label, value, position) {
+  return { label, v: value || { n: 0, text: '—' }, p: position || { n: 0, text: '—' } };
+}
+
+// The columns are as wide as the longest entry, so the longer "+0.35 (4.2%)" text still lines up.
+function statRows(useColor, entries) {
+  const lw = Math.max(...entries.map((r) => r.label.length)) + 1;
+  const vw = Math.max(8, ...entries.map((r) => r.v.text.length));
+  const pw = Math.max(...entries.map((r) => r.p.text.length)) + 1;
+  return entries.map(
+    (r) => r.label.padEnd(lw) + paint(useColor, deltaColor(r.v.n), r.v.text.padStart(vw)) + paint(useColor, deltaColor(r.p.n), r.p.text.padStart(pw))
+  );
 }
 
 // The bottom card: "5th in FA", then SOR / KINCH / PR INCREASE rows (value change, position change).
@@ -448,21 +474,21 @@ function statsEmbed(feed, g, color) {
     .filter((e) => Number.isFinite(st.eventRank[e.type]))
     .map((e) => `${ordinal(st.eventRank[e.type])} in ${group}${multi ? ` (${e.type})` : ''}`);
 
-  const rows = [];
+  const entries = [];
   for (const e of g.entries) {
     const sor = st.sor[e.type];
-    rows.push(statRow(useColor, `SOR${suffix(e.type)}:`, sor && intChange(sor.total.from, sor.total.to), sor && positionChange(sor.pos.from, sor.pos.to)));
+    entries.push(statEntry(`SOR${suffix(e.type)}:`, sor && intChange(sor.total.from, sor.total.to), sor && positionChange(sor.pos.from, sor.pos.to)));
   }
-  rows.push(statRow(useColor, 'KINCH:', scoreChange(st.kinch.score.from, st.kinch.score.to), positionChange(st.kinch.pos.from, st.kinch.pos.to)));
+  entries.push(statEntry('KINCH:', scoreChange(st.kinch.score.from, st.kinch.score.to), positionChange(st.kinch.pos.from, st.kinch.pos.to)));
   for (const e of g.entries) {
     const pr = st.pr[e.type];
     const value = pr && (improvementOf(g.round.eventId, e.type, pr.previous, pr.now) || { n: 0, text: 'NEW' });
-    rows.push(statRow(useColor, `PR INCREASE${multi ? suffix(e.type) : ''}:`, value, pr && positionChange(pr.posFrom, pr.posTo)));
+    entries.push(statEntry(`PR INCREASE${multi ? suffix(e.type) : ''}:`, value, pr && positionChange(pr.posFrom, pr.posTo)));
   }
 
   const parts = [];
   if (places.length) parts.push(`**${places.join(' · ')}**`);
-  parts.push(codeBlock(rows, useColor));
+  parts.push(codeBlock(statRows(useColor, entries), useColor));
   return { color, description: parts.join('\n') };
 }
 
@@ -559,12 +585,28 @@ async function loadPingsSafe(feedId, extraFilter) {
   }
 }
 
+// The "far" column (an announced FaR, counted in the weekend overview) comes from supabase/live-bot.sql. If the table does
+// not have it yet, rows are saved without it, so a missing column can never stop the bot.
+let farColumn = true;
+const withoutFar = (row) => {
+  const { far, ...rest } = row;
+  return rest;
+};
+
 async function savePings(rows) {
   if (DRY_RUN || !rows.length) return;
+  const send = (list) =>
+    sb('POST', '/rest/v1/live_pings?on_conflict=feed,result_id,type,value', list, { Prefer: 'resolution=ignore-duplicates,return=minimal' });
   for (let i = 0; i < rows.length; i += 200) {
-    await sb('POST', '/rest/v1/live_pings?on_conflict=feed,result_id,type,value', rows.slice(i, i + 200), {
-      Prefer: 'resolution=ignore-duplicates,return=minimal',
-    });
+    const chunk = rows.slice(i, i + 200);
+    try {
+      await send(farColumn ? chunk : chunk.map(withoutFar));
+    } catch (e) {
+      if (!farColumn || !/\bfar\b/.test(e.message)) throw e;
+      farColumn = false;
+      console.warn('live_pings has no "far" column yet (run the SQL from the chat); saving without it, so FaRs are not counted in the weekend overview');
+      await send(chunk.map(withoutFar));
+    }
   }
 }
 
@@ -577,6 +619,7 @@ function describeMessage(content, embeds) {
     if (e.author) lines.push(`author: ${e.author.name}${e.author.icon_url ? `   (avatar: ${e.author.icon_url})` : ''}`);
     if (e.title) lines.push(`title: ${e.title}`);
     if (e.description) lines.push(e.description.replace(/\u001b\[[0-9;]*m/g, ''));
+    if (e.footer) lines.push(`footer: ${e.footer.text}`);
   });
   return lines.join('\n');
 }
@@ -733,7 +776,7 @@ async function loadRoundResults(rounds, fields = { round: new Set(), result: new
   return out;
 }
 
-// Place in the round and "advancing" for one finished round (a small query, only used for round overviews).
+// Place in the round and "advancing" for one finished round (a small query, only used for round overviews and podiums).
 async function loadRoundExtras(roundId) {
   const r = await live(`{ round(id:"${roundId}") { id results { id ranking advancing } } }`);
   const round = r.data && r.data.round;
@@ -970,7 +1013,7 @@ async function loadOfficialBests(wcaIds) {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Round overviews: when a round has finished, one quiet (no ping) message ranks the FA members who competed in it.
+// Round overviews: when a round has finished, one quiet (no ping) message ranks the group members who competed in it.
 // ---------------------------------------------------------------------------
 
 const COLOR_OVERVIEW = 0x4f7cff;
@@ -992,12 +1035,14 @@ function looksComplete(results) {
   );
 }
 
+// The footer is a tally such as "4 PRs · 1 NR · 5 advancing" (records counted from the tags shown in the lines).
 function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, nameOf) {
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
-  const tagText = (tag) => (tag && tags.has(tag) ? ` ${(feed.labels && feed.labels[tag]) || tag}` : '');
+  const tagLabel = (tag) => (feed.labels && feed.labels[tag]) || tag;
+  const tagText = (tag) => (tag && tags.has(tag) ? ` ${tagLabel(tag)}` : '');
   const avgName = MEAN_EVENTS.has(round.eventId) ? 'mo3' : 'ao5';
-  let anyAdvancing = false;
-  let anyMedal = false;
+  const tagCounts = new Map();
+  let advancingCount = 0;
   const lines = rows.map((res, i) => {
     const parts = [];
     if (round.eventId !== '333mbf' && typeof res.average === 'number' && res.average !== 0) {
@@ -1009,8 +1054,10 @@ function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, name
     parts.push(`${ordinal(res.ranking)} in round`);
     const medal = isFinal && res.ranking <= 3 && res.best > 0 ? MEDALS[res.ranking - 1] : '';
     const advancing = !isFinal && res.advancing === true;
-    if (medal) anyMedal = true;
-    if (advancing) anyAdvancing = true;
+    if (advancing) advancingCount++;
+    for (const t of [res.singleRecordTag, res.averageRecordTag]) {
+      if (t && tags.has(t)) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+    }
     const text = `${i + 1}. ${medal ? `${medal} ` : ''}${escapeMd(nameOf(res.person.wcaId.toUpperCase()))} - ${parts.join(', ')}`;
     return medal || advancing ? `**${text}**` : text;
   });
@@ -1029,8 +1076,12 @@ function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, name
   };
   const url = roundUrl(comp.id, round.id);
   if (url) embed.url = url;
-  if (anyAdvancing) embed.footer = { text: 'Bold = made the next round' };
-  else if (anyMedal) embed.footer = { text: 'Bold = podium' };
+  const footer = [];
+  for (const t of ['PR', 'NR', 'CR', 'WR']) {
+    if (tagCounts.get(t)) footer.push(plural(tagCounts.get(t), tagLabel(t)));
+  }
+  if (advancingCount) footer.push(`${advancingCount} advancing`);
+  if (footer.length) embed.footer = { text: footer.join(' · ') };
   return { embeds: [embed], ping: false };
 }
 
@@ -1104,10 +1155,12 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
 }
 
 // ---------------------------------------------------------------------------
-// Weekend overview: Monday morning (default 8am Brisbane time = AEST), one quiet set of messages with every FA member's
-// results at the competitions of the weekend (Friday to Sunday), then the next upcoming competitions with who is going.
+// Weekend overview: Monday morning (default 8am Brisbane time = AEST), one quiet set of messages: a header with the tally
+// of PRs / NRs / FaRs / podiums, then every group member's results at the competitions of the weekend (Friday to Sunday)
+// with a line for whoever got the most PRs at each, then the next upcoming competitions with who is going.
 // Settings (all optional) in the feed: "weekendOverview": { "enabled": true, "timezone": "Australia/Brisbane", "hour": 8,
-// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5 }, or false to switch it off.
+// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5, "mostPrsMin": 3 }, or false to
+// switch it off. mostPrsMin = the fewest PRs that earn the "Most PRs" line at a competition (default 3).
 // Remembered in live_pings as "weekend-overview:<Friday's date>", so it posts once per weekend.
 // ---------------------------------------------------------------------------
 
@@ -1137,7 +1190,7 @@ function dateRange(start, end) {
   return end && end !== start ? `${fmt(start)} – ${fmt(end)}` : fmt(start);
 }
 
-// "3x3 8.80 PR ao5, 6.23 single · 2x2 ..." for one person at one competition.
+// "3x3 🥈 8.80 PR ao5, 6.23 single · 2x2 ..." for one person at one competition (a medal when they made the podium).
 function personEventsText(feed, events) {
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
   const tagText = (tag) => (tag && tags.has(tag) ? ` ${(feed.labels && feed.labels[tag]) || tag}` : '');
@@ -1149,9 +1202,58 @@ function personEventsText(feed, events) {
     const parts = [];
     if (ev.average) parts.push(`${formatValue(eventId, 'average', ev.average)}${tagText(ev.aTag)} ${avgName}`);
     if (ev.single) parts.push(`${formatValue(eventId, 'single', ev.single)}${tagText(ev.sTag)} single`);
-    out.push(`${EVENT_SHORT[eventId]} ${parts.join(', ')}`);
+    out.push(`${EVENT_SHORT[eventId]}${ev.place ? ` ${MEDALS[ev.place - 1]}` : ''} ${parts.join(', ')}`);
   }
   return out.join(' · ');
+}
+
+// The records a person got at one competition, counted from the same tags the lines show.
+// PR counts every single and every average, prEvents the events that have at least one PR.
+function countTags(tags, events) {
+  const out = { PR: 0, NR: 0, CR: 0, WR: 0, prEvents: 0 };
+  for (const ev of events.values()) {
+    let hasPr = false;
+    for (const t of [ev.sTag, ev.aTag]) {
+      if (t && tags.has(t) && out[t] !== undefined) {
+        out[t]++;
+        if (t === 'PR') hasPr = true;
+      }
+    }
+    if (hasPr) out.prEvents++;
+  }
+  return out;
+}
+
+// "🏅 Most PRs: **A** · 7 PRs in 4 events" (ties: "**A** and **B** · 7 PRs each"); nothing below the minimum.
+function mostPrsLine(counts, nameOfId, min) {
+  let top = 0;
+  for (const c of counts.values()) top = Math.max(top, c.PR);
+  if (top < Math.max(1, min)) return '';
+  const winners = [...counts]
+    .filter(([, c]) => c.PR === top)
+    .map(([id, c]) => ({ name: nameOfId(id), events: c.prEvents }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const shown = winners.slice(0, 3).map((w) => `**${escapeMd(w.name)}**`);
+  const rest = winners.length - shown.length;
+  const who = rest > 0 ? `${shown.join(', ')} +${rest} more` : shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0];
+  const detail = winners.length === 1 ? `${plural(top, 'PR')} in ${plural(winners[0].events, 'event')}` : `${plural(top, 'PR')} each`;
+  return `🏅 Most PRs: ${who} · ${detail}`;
+}
+
+// How many FaRs were announced at these competitions (needs the "far" column of live_pings); null when it cannot be read.
+async function countAnnouncedFars(feedId, competitionIds) {
+  if (!competitionIds.length) return 0;
+  try {
+    const rows = await sb(
+      'GET',
+      `/rest/v1/live_pings?feed=eq.${encodeURIComponent(feedId)}&far=eq.true&posted=eq.true` +
+        `&competition_id=in.(${competitionIds.map((id) => encodeURIComponent(id)).join(',')})&select=result_id,type,value&limit=1000`
+    );
+    return rows.length;
+  } catch (e) {
+    console.warn(`[${feedId}] could not count the FaRs (${e.message}); they are left out of the weekend tally`);
+    return null;
+  }
 }
 
 // Splits lines into embeds of at most ~3800 characters (a long competition continues in the next embed).
@@ -1205,19 +1307,25 @@ async function loadUpcoming(url) {
   return res.json();
 }
 
+const cleanText = (t) => escapeMd(String(t || '').replace(/[\[\]]/g, ''));
+
+// "**Alice** (3x3, 2x2)" for each person going to an upcoming competition.
+function attendeeTexts(c) {
+  return (c.attendees || []).map((a) => {
+    const own = a.eventIds || [];
+    const events = own.length && own.length <= 6 ? ` (${own.map((id) => EVENT_SHORT[id] || id).join(', ')})` : own.length ? ` (${own.length} events)` : '';
+    return `**${cleanText(a.name)}**${events}`;
+  });
+}
+
 function upcomingEmbed(feed, list, afterDate, count) {
   const future = (list.competitions || []).filter((c) => c.date && c.date > afterDate).slice(0, count);
   if (!future.length) return null;
-  const clean = (t) => escapeMd(String(t || '').replace(/[\[\]]/g, ''));
   const blocks = future.map((c) => {
-    const place = [competitionFlag(c.country), c.city ? clean(c.city) : ''].filter(Boolean).join(' ');
-    const head = `**[${clean(c.name)}](${c.url})**${place ? ` · ${place}` : ''} · ${dateRange(c.date, c.endDate)}`;
+    const place = [competitionFlag(c.country), c.city ? cleanText(c.city) : ''].filter(Boolean).join(' ');
+    const head = `**[${cleanText(c.name)}](${c.url})**${place ? ` · ${place}` : ''} · ${dateRange(c.date, c.endDate)}`;
     const events = (c.eventIds || []).map((id) => EVENT_SHORT[id] || id).join(', ');
-    const people = (c.attendees || []).map((a) => {
-      const own = a.eventIds || [];
-      const list2 = own.length && own.length <= 6 ? ` (${own.map((id) => EVENT_SHORT[id] || id).join(', ')})` : own.length ? ` (${own.length} events)` : '';
-      return `**${clean(a.name)}**${list2}`;
-    });
+    const people = attendeeTexts(c);
     return [head, events ? `Events: ${events}` : '', `Attending (${people.length}): ${people.join(', ')}`].filter(Boolean).join('\n');
   });
   let description = '';
@@ -1262,13 +1370,22 @@ async function runWeekendOverview(feed, ctx, force) {
   console.log(`[${feed.id}] weekend ${friday} to ${sunday}: ${weekendComps.length} competitions in WCA Live`);
 
   const color = embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []);
+  const tagSet = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
+  const mostPrsMin = cfg.mostPrsMin === undefined ? 3 : cfg.mostPrsMin;
+  const fields = await loadSchemaFields();
+  const group = groupLabel(feed);
+  const total = { PR: 0, NR: 0, CR: 0, WR: 0, podiums: 0 };
+  const everyone = new Set(); // group members who competed at the weekend's competitions
+  const competitionIds = [];
   const embeds = [];
   for (const comp of weekendComps) {
     const detail = await loadCompetition(String(comp.id));
     if (!detail) continue;
     const tracked = new Set(detail.competitors.filter((c) => c.wcaId && members.has(c.wcaId.toUpperCase())).map((c) => c.wcaId.toUpperCase()));
     if (!tracked.size) continue;
-    const people = new Map(); // wcaId -> Map(eventId -> { single, sTag, average, aTag })
+    competitionIds.push(detail.id);
+    tracked.forEach((id) => everyone.add(id));
+    const people = new Map(); // wcaId -> Map(eventId -> { single, sTag, average, aTag, place })
     const resultsByRound = await loadRoundResults(detail.rounds);
     for (const round of detail.rounds) {
       for (const res of resultsByRound.get(round.id) || []) {
@@ -1276,7 +1393,7 @@ async function runWeekendOverview(feed, ctx, force) {
         if (!id || !tracked.has(id)) continue;
         if (!people.has(id)) people.set(id, new Map());
         const events = people.get(id);
-        if (!events.has(round.eventId)) events.set(round.eventId, { single: null, sTag: null, average: null, aTag: null });
+        if (!events.has(round.eventId)) events.set(round.eventId, { single: null, sTag: null, average: null, aTag: null, place: 0 });
         const ev = events.get(round.eventId);
         if (res.best > 0 && (!ev.single || res.best < ev.single)) [ev.single, ev.sTag] = [res.best, res.singleRecordTag];
         else if (res.best > 0 && res.best === ev.single && !ev.sTag) ev.sTag = res.singleRecordTag;
@@ -1284,9 +1401,43 @@ async function runWeekendOverview(feed, ctx, force) {
         else if (res.average > 0 && res.average === ev.average && !ev.aTag) ev.aTag = res.averageRecordTag;
       }
     }
+
+    // Podiums: the last round of an event (when it has results) and only when 3 or more people have a valid result in it.
+    // The places come from a small separate query per such round (the main round query must stay small).
+    if (fields.result.has('ranking')) {
+      const eventIds = [...new Set(detail.rounds.map((r) => r.eventId))];
+      for (const eventId of eventIds) {
+        const ofEvent = detail.rounds.filter((r) => r.eventId === eventId);
+        const last = ofEvent.reduce((a, b) => ((b.number || 0) > (a.number || 0) ? b : a));
+        const rows = resultsByRound.get(last.id) || [];
+        const memberRows = rows.filter((r) => r.best > 0 && r.person && r.person.wcaId && tracked.has(r.person.wcaId.toUpperCase()));
+        if (!memberRows.length || rows.filter((r) => r.best > 0).length < 3) continue;
+        const extras = await loadRoundExtras(last.id);
+        if (!extras) continue;
+        for (const r of memberRows) {
+          const x = extras.get(String(r.id));
+          const ev = people.get(r.person.wcaId.toUpperCase()).get(eventId);
+          if (x && ev && Number.isFinite(x.ranking) && x.ranking >= 1 && x.ranking <= 3) {
+            ev.place = x.ranking;
+            total.podiums++;
+          }
+        }
+      }
+    }
+
+    const counts = new Map();
+    for (const [id, events] of people) {
+      const c = countTags(tagSet, events);
+      counts.set(id, c);
+      for (const t of ['PR', 'NR', 'CR', 'WR']) total[t] += c[t];
+    }
+
     const names = [...tracked].map((id) => [id, members.get(id) || (detail.competitors.find((c) => c.wcaId && c.wcaId.toUpperCase() === id) || {}).name || id]);
     names.sort((a, b) => a[1].localeCompare(b[1]));
-    const lines = [`${tracked.size} FA member${tracked.size === 1 ? '' : 's'} competed`];
+    const nameById = new Map(names);
+    const lines = [`${tracked.size} ${group} member${tracked.size === 1 ? '' : 's'} competed`];
+    const best = mostPrsLine(counts, (id) => nameById.get(id) || id, mostPrsMin);
+    if (best) lines.push(best);
     const noResults = [];
     for (const [id, name] of names) {
       const text = people.has(id) ? personEventsText(feed, people.get(id)) : '';
@@ -1300,10 +1451,26 @@ async function runWeekendOverview(feed, ctx, force) {
   }
 
   if (!embeds.length) {
-    console.log(`[${feed.id}] weekend overview: no FA member competed, nothing to post`);
+    console.log(`[${feed.id}] weekend overview: no ${group} member competed, nothing to post`);
     await savePings([row]);
     return;
   }
+
+  // The header: "23 PRs · 2 NRs · 1 FaR · 3 podiums" over all competitions of the weekend.
+  const fars = await countAnnouncedFars(feed.id, competitionIds);
+  const tally = [];
+  if (total.PR) tally.push(plural(total.PR, 'PR'));
+  for (const t of ['NR', 'CR', 'WR']) if (total[t]) tally.push(plural(total[t], (feed.labels && feed.labels[t]) || t));
+  if (fars) tally.push(plural(fars, recordLabel(feed)));
+  if (total.podiums) tally.push(plural(total.podiums, 'podium'));
+  const header = {
+    color,
+    title: `Weekend overview · ${dateRange(friday, sunday)}`,
+    description:
+      `**${tally.length ? tally.join(' · ') : 'No records this weekend'}**\n` +
+      `${plural(competitionIds.length, 'competition')} · ${plural(everyone.size, `${group} member`)}`,
+  };
+  embeds.unshift(header);
 
   let upcoming = null;
   if (cfg.upcomingUrl) {
@@ -1326,6 +1493,92 @@ async function runWeekendOverview(feed, ctx, force) {
     else console.error(`[${feed.id}] a weekend overview message could not be posted`);
   }
   console.log(`[${feed.id}] weekend overview: ${DRY_RUN ? 'would post' : 'posted'} ${sent} message(s)`);
+}
+
+// ---------------------------------------------------------------------------
+// Upcoming preview: at 8am (Brisbane time by default) on the day before a competition starts, one quiet message with the
+// competition, its events and who is going, from the list's upcoming.json. Competitions that start on the same day share
+// one post. Remembered in live_pings as "upcoming-preview:<start date>", so it posts once per start date.
+// Settings (all optional) in the feed: "upcomingPreview": { "enabled": true, "timezone": "Australia/Brisbane", "hour": 8,
+// "windowHours": 12, "upcomingUrl": "<address of upcoming.json>" } or false to switch it off. The address defaults to
+// weekendOverview.upcomingUrl.
+// ---------------------------------------------------------------------------
+
+function previewEmbed(feed, c) {
+  const place = [competitionFlag(c.country), c.city ? cleanText(c.city) : ''].filter(Boolean).join(' ');
+  const events = (c.eventIds || []).map((id) => EVENT_SHORT[id] || id).join(', ');
+  const people = attendeeTexts(c);
+  const lines = [
+    [place, dateRange(c.date, c.endDate)].filter(Boolean).join(' · '),
+    events ? `Events: ${events}` : '',
+    `Attending (${people.length}): ${people.join(', ')}`,
+  ].filter(Boolean);
+  const embed = {
+    color: embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []),
+    title: String(c.name || 'Competition').slice(0, 256),
+    description: lines.join('\n').slice(0, 4000),
+  };
+  if (c.url) embed.url = c.url;
+  return embed;
+}
+
+async function runUpcomingPreview(feed, ctx, force) {
+  const cfg = feed.upcomingPreview === false ? null : typeof feed.upcomingPreview === 'object' && feed.upcomingPreview ? feed.upcomingPreview : {};
+  if (!cfg || cfg.enabled === false) return;
+  const url = cfg.upcomingUrl || (feed.weekendOverview && typeof feed.weekendOverview === 'object' && feed.weekendOverview.upcomingUrl);
+  if (!url) return;
+  const timeZone = cfg.timezone || 'Australia/Brisbane';
+  const startHour = cfg.hour === undefined ? 8 : cfg.hour;
+  const windowHours = cfg.windowHours || 12;
+  const now = localParts(Date.now(), timeZone);
+  if (!force && !(now.hour >= startHour && now.hour < startHour + windowHours)) return;
+
+  let data;
+  try {
+    data = await loadUpcoming(url);
+  } catch (e) {
+    console.warn(`[${feed.id}] upcoming preview: could not read upcoming.json (${e.message})`);
+    return;
+  }
+  if (data.skipped) return;
+  const all = (data.competitions || []).filter((c) => c.date);
+  const tomorrow = addDays(now.date, 1);
+  // A forced (test) run takes the next competition day, whatever it is, so there is something to look at.
+  const startDate = force ? all.map((c) => c.date).filter((d) => d > now.date).sort()[0] : tomorrow;
+  const comps = startDate ? all.filter((c) => c.date === startDate).sort((a, b) => String(a.name).localeCompare(String(b.name))) : [];
+  if (!comps.length) {
+    if (force) console.log(`[${feed.id}] upcoming preview: no upcoming competition in upcoming.json`);
+    return;
+  }
+
+  const resultId = `upcoming-preview:${startDate}`;
+  if (!force && (await loadPingsSafe(feed.id, `&result_id=eq.${encodeURIComponent(resultId)}`)).length) return;
+  if (!force) {
+    // Saved before posting, so a broken table can never cause a message every 15 minutes.
+    await savePings([
+      {
+        feed: feed.id,
+        result_id: resultId,
+        type: 'single',
+        value: 0,
+        wca_id: null,
+        event_id: '333', // placeholder, like the weekend overview row
+        round_id: null,
+        competition_id: null,
+        tag: 'PREVIEW',
+        posted: false,
+      },
+    ]);
+  }
+  const label = startDate === tomorrow ? 'tomorrow' : dateRange(startDate);
+  const content = `📅 **Starting ${label}**`;
+  let sent = 0;
+  const messages = packMessages(comps.map((c) => previewEmbed(feed, c)));
+  for (let i = 0; i < messages.length; i++) {
+    if (await deliver(ctx, { content: i === 0 ? content : undefined, embeds: messages[i], ping: false }, [])) sent++;
+    else console.error(`[${feed.id}] an upcoming preview message could not be posted`);
+  }
+  console.log(`[${feed.id}] upcoming preview for ${startDate}: ${DRY_RUN ? 'would post' : 'posted'} ${sent} message(s) for ${comps.length} competition(s)`);
 }
 
 async function runGroupFeed(feed, ctx) {
@@ -1416,6 +1669,7 @@ async function runGroupFeed(feed, ctx) {
             competition_id: detail.id,
             tag,
             posted: false,
+            far: false,
           };
           if (!(improves && recent)) silentRows.push(row);
           candidates.push({
@@ -1587,7 +1841,8 @@ async function runGroupFeed(feed, ctx) {
       g.at = Math.min(g.at, c.enteredMs);
       g.entries.push({ type: c.type, value: c.value, tag: c.tag, far: c.far });
       if (c.stats) g.stats = c.stats;
-      g.rows.push({ ...c.row, posted: true });
+      // far: an announced FaR (a tie is not one); the weekend overview counts these.
+      g.rows.push({ ...c.row, posted: true, far: !!(c.far && !c.far.tie) });
     }
 
     await savePings(silentRows);
@@ -1819,9 +2074,25 @@ async function main() {
         if (feed.type === 'group') await runWeekendOverview(feed, ctx, true);
         continue;
       }
+      if (FORCE_PREVIEW) {
+        if (feed.type === 'group') await runUpcomingPreview(feed, ctx, true);
+        continue;
+      }
       if (feed.type === 'group') {
-        await runGroupFeed(feed, ctx);
-        if (!OVERVIEWS_ONLY) await runWeekendOverview(feed, ctx, false);
+        // Each step runs even if an earlier one failed (the preview needs nothing from WCA Live), and a failure still turns the run red.
+        const steps = [['PR poll', () => runGroupFeed(feed, ctx)]];
+        if (!OVERVIEWS_ONLY) {
+          steps.push(['weekend overview', () => runWeekendOverview(feed, ctx, false)]);
+          steps.push(['upcoming preview', () => runUpcomingPreview(feed, ctx, false)]);
+        }
+        for (const [name, step] of steps) {
+          try {
+            await step();
+          } catch (e) {
+            failed = true;
+            console.error(`[${feed.id}] ${name} failed: ${e.message}`);
+          }
+        }
       } else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
       else console.warn(`[${feed.id}] unknown feed type "${feed.type}"`);
     } catch (e) {
@@ -1843,4 +2114,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { deliver, runWeekendOverview, main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
+module.exports = { deliver, runWeekendOverview, runUpcomingPreview, main, formatValue, formatMultiBlind, formatAttempts, solveParts, groupMessage, recordMessage, escapeMd };
