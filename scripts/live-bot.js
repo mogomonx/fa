@@ -57,6 +57,10 @@ const DEFAULT_MAX_AGE_MINUTES = 180;
 const DEFAULT_MAX_POSTS = 40;
 // Manual testing only (the 15-minute schedule never sets these): look further back than maxAgeMinutes, and cap the posts.
 const MAX_AGE_OVERRIDE = Number(process.env.MAX_AGE_MINUTES) || 0;
+// Catch-up: like MAX_AGE_MINUTES it looks further back, but what was already announced is still remembered, so only
+// results that were missed (for example during an outage) are posted, never repeats.
+const CATCH_UP = Number(process.env.CATCH_UP_MINUTES) || 0;
+const WINDOW_OVERRIDE = MAX_AGE_OVERRIDE || CATCH_UP;
 const MAX_POSTS_OVERRIDE = Number(process.env.MAX_POSTS) || 0;
 const TEST_MESSAGE = String(process.env.TEST_MESSAGE || '').toLowerCase() === 'true';
 // Manual testing: run only the weekend overview now (for the most recent Friday-Sunday), whatever the day and time.
@@ -684,28 +688,60 @@ async function loadSchemaFields() {
 async function loadRoundResults(rounds, fields = { round: new Set(), result: new Set() }) {
   const out = new Map();
   out.meta = new Map();
+  out.failed = [];
+  // Only the cheap round-level "finished" is asked here. The per-result extras (place, advancing) are fetched later for the
+  // few rounds that need them (loadRoundExtras): asking for them on every result pushed the query over WCA Live's size limit.
   const roundExtra = ['finished'].filter((n) => fields.round.has(n)).join(' ');
-  const resultExtra = ['ranking', 'advancing'].filter((n) => fields.result.has(n)).join(' ');
-  for (let i = 0; i < rounds.length; i += ROUND_BATCH) {
-    const chunk = rounds.slice(i, i + ROUND_BATCH);
-    const body = chunk
-      .map(
-        (rd, j) =>
-          `r${j}: round(id:"${rd.id}") { id ${roundExtra} results { id enteredAt best average singleRecordTag averageRecordTag attempts { result } person { wcaId name } ${resultExtra} } }`
-      )
-      .join(' ');
+  const resultFields = (withAttempts) =>
+    `id enteredAt best average singleRecordTag averageRecordTag ${withAttempts ? 'attempts { result } ' : ''}person { wcaId name }`;
+
+  // WCA Live refuses a query that is too complex (many rounds with many competitors). That fails the whole query, so it is
+  // split in halves and retried; a single round that is still too big is read without the solves.
+  async function load(chunk, withAttempts) {
+    const body = chunk.map((rd, j) => `r${j}: round(id:"${rd.id}") { id ${roundExtra} results { ${resultFields(withAttempts)} } }`).join(' ');
     const r = await live(`{ ${body} }`);
+    if (!r.data) {
+      const reason = JSON.stringify(r.errors || r).slice(0, 160);
+      if (chunk.length > 1) {
+        const mid = Math.ceil(chunk.length / 2);
+        await load(chunk.slice(0, mid), withAttempts);
+        await load(chunk.slice(mid), withAttempts);
+      } else if (withAttempts) {
+        console.warn(`Round ${chunk[0].id} is too big to read with its solves (${reason}); trying without them`);
+        await load(chunk, false);
+      } else {
+        console.error(`Round ${chunk[0].id} could not be read at all (${reason}): its results are skipped in this run`);
+        out.failed.push(chunk[0].id);
+      }
+      return;
+    }
     if (r.errors) console.warn(`Round query reported errors: ${JSON.stringify(r.errors).slice(0, 200)}`);
     chunk.forEach((rd, j) => {
-      const round = r.data && r.data[`r${j}`];
+      const round = r.data[`r${j}`];
       if (round) {
         out.set(rd.id, round.results || []);
         out.meta.set(rd.id, { finished: round.finished });
       }
     });
+  }
+
+  for (let i = 0; i < rounds.length; i += ROUND_BATCH) {
+    await load(rounds.slice(i, i + ROUND_BATCH), true);
     await sleep(250);
   }
+  if (out.failed.length) console.error(`${out.failed.length} round(s) could not be read; PRs in them are not announced this run`);
   return out;
+}
+
+// Place in the round and "advancing" for one finished round (a small query, only used for round overviews).
+async function loadRoundExtras(roundId) {
+  const r = await live(`{ round(id:"${roundId}") { id results { id ranking advancing } } }`);
+  const round = r.data && r.data.round;
+  if (!round) {
+    console.warn(`Could not read the places of round ${roundId}: ${JSON.stringify(r.errors || r).slice(0, 160)}`);
+    return null;
+  }
+  return new Map((round.results || []).map((x) => [String(x.id), x]));
 }
 
 async function loadMembers(slugs) {
@@ -1007,7 +1043,7 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
     console.warn(`[${feed.id}] WCA Live has no ranking field on results, so round overviews are skipped`);
     return 0;
   }
-  const maxAgeMs = (MAX_AGE_OVERRIDE || feed.overviewMaxAgeMinutes || 360) * 60000;
+  const maxAgeMs = (WINDOW_OVERRIDE || feed.overviewMaxAgeMinutes || 360) * 60000;
   let posted = 0;
   for (const round of detail.rounds) {
     const results = resultsByRound.get(round.id) || [];
@@ -1040,11 +1076,21 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
       posted: false,
     };
     const latest = Math.max(...results.map((r) => Date.parse(r.enteredAt) || 0));
-    const rows = results
-      .filter((r) => r.person && r.person.wcaId && trackedIds.has(r.person.wcaId.toUpperCase()) && Number.isFinite(r.ranking) && r.ranking > 0)
-      .sort((a, b) => a.ranking - b.ranking);
-    if (!rows.length || (latest && Date.now() - latest > maxAgeMs)) {
+    const isMember = (r) => r.person && r.person.wcaId && trackedIds.has(r.person.wcaId.toUpperCase());
+    const hasData = (r) => (r.attempts || []).some((a) => a && a.result !== 0) || (typeof r.best === 'number' && r.best !== 0);
+    if (!results.some((r) => isMember(r) && hasData(r)) || (latest && Date.now() - latest > maxAgeMs)) {
       await savePings([row]); // finished long ago (or nobody from the list): remember it, say nothing
+      continue;
+    }
+    const extras = await loadRoundExtras(round.id);
+    if (!extras) continue; // not saved: tried again next run
+    for (const r of results) {
+      const x = extras.get(String(r.id));
+      if (x) [r.ranking, r.advancing] = [x.ranking, x.advancing];
+    }
+    const rows = results.filter((r) => isMember(r) && Number.isFinite(r.ranking) && r.ranking > 0).sort((a, b) => a.ranking - b.ranking);
+    if (!rows.length) {
+      await savePings([row]);
       continue;
     }
     // Saved before posting: if saving fails nothing is posted, so a broken table can never cause a message every 15 minutes.
@@ -1283,7 +1329,7 @@ async function runWeekendOverview(feed, ctx, force) {
 }
 
 async function runGroupFeed(feed, ctx) {
-  const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
+  const maxAgeMs = (WINDOW_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
   const wantFar = feed.groupRecords !== false;
@@ -1589,7 +1635,7 @@ const recordsQuery = (rich) =>
   `round { id name ${rich ? 'number ' : ''}competitionEvent { ${rich ? 'competition { id name wcaId } ' : ''}event { id name } } } } } }`;
 
 async function runRecordsFeed(feed, ctx) {
-  const maxAgeMs = (MAX_AGE_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
+  const maxAgeMs = (WINDOW_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
   const tags = new Set(feed.tags || ['NR', 'CR', 'WR']);
   const countries = new Set((feed.countries || []).map((c) => c.toUpperCase()));
