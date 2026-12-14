@@ -643,10 +643,12 @@ async function loadPingsSafe(feedId, extraFilter) {
   }
 }
 
-// Optional columns of live_pings that come from supabase/live-bot.sql: "far" (an announced FaR, counted in the weekend overview)
-// and "message_id" (the Discord message, so a correction can edit it). If the table does not have one yet, rows are saved
+// Optional columns of live_pings that come from supabase/live-bot.sql: "far" (an announced FaR, counted in the weekend overview),
+// "message_id" (the Discord message, so a correction can edit it) and, for the site's live page, "competition_name",
+// "round_label", "attempts" and "entered_at". If the table does not have one yet, rows are saved
 // without it, so a missing column can never stop the bot.
-const OPTIONAL_COLUMNS = ['far', 'message_id'];
+// competition_name, round_label, attempts and entered_at feed the site's live page.
+const OPTIONAL_COLUMNS = ['far', 'message_id', 'competition_name', 'round_label', 'attempts', 'entered_at'];
 const missingColumns = new Set();
 const stripMissing = (row) => {
   if (!missingColumns.size) return row;
@@ -669,7 +671,7 @@ async function savePings(rows) {
         const column = OPTIONAL_COLUMNS.find((c) => !missingColumns.has(c) && new RegExp(`\\b${c}\\b`).test(e.message));
         if (!column || attempt >= OPTIONAL_COLUMNS.length) throw e;
         missingColumns.add(column);
-        console.warn(`live_pings has no "${column}" column yet (run the SQL from the chat); saving without it${column === 'far' ? ', so FaRs are not counted in the weekend overview' : ', so corrections cannot edit messages'}`);
+        console.warn(`live_pings has no "${column}" column yet (run the SQL from the chat); saving without it${column === 'far' ? ', so FaRs are not counted in the weekend overview' : column === 'message_id' ? ', so corrections cannot edit messages' : ', so the live page on the site has less to show'}`);
       }
     }
   }
@@ -2048,6 +2050,10 @@ async function applyCorrections(feed, ctx, detail, existing, resultsByRound) {
             posted: row.posted,
             far: false,
             message_id: row.message_id || null,
+            competition_name: row.competition_name || detail.name,
+            round_label: row.round_label || null,
+            attempts: (res.attempts || []).map((a) => (a && typeof a.result === 'number' ? a.result : 0)),
+            entered_at: row.entered_at || null,
           }
         : null;
     if (replacement) await savePings([replacement]); // saved first: a failed delete then only repeats the edit
@@ -2201,6 +2207,10 @@ async function runGroupFeed(feed, ctx) {
             tag,
             posted: false,
             far: false,
+            competition_name: detail.name,
+            round_label: roundLabelOf(round),
+            attempts: (res.attempts || []).map((a) => (a && typeof a.result === 'number' ? a.result : 0)),
+            entered_at: Number.isNaN(entered) ? null : new Date(entered).toISOString(),
           };
           if (!(improves && recent)) silentRows.push(row);
           candidates.push({
