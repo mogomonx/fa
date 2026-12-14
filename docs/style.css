@@ -1534,3 +1534,21 @@ body.country-mode .stat-row[data-subtab="attendance"] { display: none; }
 }
 
 .more-bar .board-note { margin: 0; }
+
+/* ---- Live page (live.html) ---- */
+.live-header { display: flex; align-items: center; gap: 1rem; padding: .75rem 1rem; }
+.live-header h1 { flex: 1; font-size: 1.2rem; margin: 0; }
+.live-main { max-width: var(--page-max, 1400px); margin: 0 auto; padding: 0 1rem 2rem; }
+.live-note { opacity: .8; }
+.live-tabs { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+.live-tabs .csv-btn.active, .live-type.active { outline: 2px solid var(--accent); }
+.live-controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; align-items: center; }
+.live-comp h3 { margin: 1.25rem 0 .25rem; }
+.live-person h4 { margin: .75rem 0 .15rem; }
+.live-person ul { margin: 0; padding-left: 1.2rem; }
+.live-solves { opacity: .7; }
+.live-far, .live-new { color: var(--accent); }
+.live-move { white-space: nowrap; }
+.move-up { color: #3ba55c; }
+.move-down { color: #e5484d; }
+.live-table td, .live-table th { padding: .35rem .6rem; text-align: left; }
