@@ -26,6 +26,9 @@
  *                       "4 PRs · 1 NR · 5 advancing"
  *   - weekend overview: Monday morning, a header with the tally of PRs / NRs / FaRs / podiums, every member's results per
  *                       competition (with a line for whoever got the most PRs there) and the next upcoming competitions
+ *   - weekly movers:   in the weekend overview, who climbed or dropped most in Sum of Ranks (single, average) and Kinch compared
+ *                       with the snapshot of the Monday before (table ranking_snapshots; "weeklyMovers": false in
+ *                       weekendOverview switches it off)
  *   - upcoming preview: 8am the day before a competition starts, the competition with its events and who is going
  *                       (competitions that start on the same day share one post)
  *
@@ -1502,6 +1505,83 @@ async function countAnnouncedFars(feedId, competitionIds) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Weekly movers: every Monday (with the weekend overview) the positions of the group in Sum of Ranks (single, average) and
+// Kinch are saved in ranking_snapshots; the post shows who moved most compared with the snapshot of the week before.
+// The positions are worked out with the site's ranking code from the official bests (WCA API) plus everything this bot
+// announced or saw in the last 3 weeks, so the weekend's results count before the WCA publishes them.
+// ---------------------------------------------------------------------------
+
+const MOVER_METRICS = [
+  ['Sum of Ranks (single)', 'sor_single_pos'],
+  ['Sum of Ranks (average)', 'sor_average_pos'],
+  ['Kinch', 'kinch_pos'],
+];
+
+async function buildWeeklyMovers(feed, members, savedAll, snapshotDate) {
+  const core = await loadRankingsCore();
+  if (!core) return null;
+  const ids = [...members.keys()];
+  const official = await loadOfficialBests(ids);
+  if (!official.complete) {
+    console.warn(`[${feed.id}] weekly movers: could not read everyone's official bests; no snapshot this week`);
+    return null;
+  }
+  const state = new Map();
+  for (const [id, evs] of official.people) state.set(id, JSON.parse(JSON.stringify(evs)));
+  for (const r of savedAll) {
+    if (r.wca_id && members.has(r.wca_id) && (r.type === 'single' || r.type === 'average') && r.value > 0) applyResult(state, r.wca_id, r.event_id, r.type, r.value);
+  }
+  const snap = snapshotOf(core.computeRankings(ids.map((id) => ({ wcaId: id, name: id, countryIso2: null, events: state.get(id) || {} })), core.activeEvents()));
+  const rows = ids.map((id) => ({
+    feed: feed.id,
+    snapshot_date: snapshotDate,
+    wca_id: id,
+    sor_single_pos: snap.sor.single.get(id),
+    sor_single_total: snap.sorTotal.single.get(id),
+    sor_average_pos: snap.sor.average.get(id),
+    sor_average_total: snap.sorTotal.average.get(id),
+    kinch_pos: snap.kinch.get(id),
+    kinch_score: snap.kinchScore.get(id),
+  }));
+
+  const prevRows = await sb('GET', `/rest/v1/ranking_snapshots?feed=eq.${encodeURIComponent(feed.id)}&snapshot_date=lt.${snapshotDate}&order=snapshot_date.desc&limit=200`);
+  if (!DRY_RUN) {
+    await sb('POST', '/rest/v1/ranking_snapshots?on_conflict=feed,snapshot_date,wca_id', rows, { Prefer: 'resolution=ignore-duplicates,return=minimal' });
+  }
+  const prevDate = prevRows.length ? prevRows[0].snapshot_date : null;
+  if (!prevDate || Date.parse(snapshotDate) - Date.parse(prevDate) > 21 * 86400000) {
+    console.log(`[${feed.id}] weekly movers: ${prevDate ? `the last snapshot (${prevDate}) is too old` : 'first snapshot saved'}; movers start next week`);
+    return { embed: null };
+  }
+  const prev = new Map(prevRows.filter((r) => r.snapshot_date === prevDate).map((r) => [r.wca_id, r]));
+  const nameOf = (id) => members.get(id) || official.names.get(id) || id;
+  const lines = [];
+  for (const [label, key] of MOVER_METRICS) {
+    const moves = rows
+      .filter((r) => prev.has(r.wca_id) && Number.isFinite(r[key]) && Number.isFinite(prev.get(r.wca_id)[key]))
+      .map((r) => ({ id: r.wca_id, from: prev.get(r.wca_id)[key], to: r[key], change: prev.get(r.wca_id)[key] - r[key] }))
+      .filter((m) => m.change !== 0);
+    const fmt = (m) => `**${escapeMd(nameOf(m.id))}** ${m.change > 0 ? '+' : '−'}${Math.abs(m.change)} (${ordinal(m.from)} → ${ordinal(m.to)})`;
+    const ups = moves.filter((m) => m.change > 0).sort((a, b) => b.change - a.change || a.to - b.to).slice(0, 3);
+    const downs = moves.filter((m) => m.change < 0).sort((a, b) => a.change - b.change || a.to - b.to).slice(0, 3);
+    if (!ups.length && !downs.length) continue;
+    lines.push(`**${label}**`);
+    if (ups.length) lines.push(`⬆️ ${ups.map(fmt).join(', ')}`);
+    if (downs.length) lines.push(`⬇️ ${downs.map(fmt).join(', ')}`);
+    lines.push('');
+  }
+  if (!lines.length) return { embed: null };
+  return {
+    embed: {
+      color: embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []),
+      title: 'Weekly movers',
+      description: lines.join('\n').trim().slice(0, 4000),
+      footer: { text: `Positions in ${groupLabel(feed)} compared with ${dateRange(prevDate)}` },
+    },
+  };
+}
+
 // Splits lines into embeds of at most ~3800 characters (a long competition continues in the next embed).
 function packEmbeds(title, url, lines, color) {
   const bodies = [];
@@ -1627,13 +1707,14 @@ async function runWeekendOverview(feed, ctx, force) {
   // (the WCA publishes results days after a competition).
   const weekendLive = new Set(weekendComps.map((c) => String(c.id)));
   const weekendWca = new Set(weekendComps.map((c) => c.wcaId).filter(Boolean));
-  let recentSaved = [];
+  let savedAll = [];
   try {
     const since = encodeURIComponent(new Date(Date.now() - 21 * 86400000).toISOString());
-    recentSaved = (await loadPingsSafe(feed.id, `&created_at=gte.${since}`)).filter((r) => r.wca_id && !weekendLive.has(String(r.competition_id)));
+    savedAll = (await loadPingsSafe(feed.id, `&created_at=gte.${since}`)).filter((r) => r.wca_id);
   } catch (e) {
     console.warn(`[${feed.id}] could not read the recently announced results (${e.message}); PR2 and PR3 rely on the WCA history only`);
   }
+  const recentSaved = savedAll.filter((r) => !weekendLive.has(String(r.competition_id)));
   const historyMemo = new Map();
   const historyFor = async (id) => {
     if (!historyMemo.has(id)) {
@@ -1727,9 +1808,20 @@ async function runWeekendOverview(feed, ctx, force) {
     embeds.push(...packEmbeds(title, detail.wcaId ? `https://www.worldcubeassociation.org/competitions/${detail.wcaId}` : null, lines, color));
   }
 
+  // Weekly movers: the snapshot is taken every Monday, even when nobody competed.
+  let movers = null;
+  if (cfg.weeklyMovers !== false) {
+    try {
+      movers = await buildWeeklyMovers(feed, members, savedAll, addDays(friday, 3));
+    } catch (e) {
+      await alertAdmin(feed.id, 'movers', friday, 'Weekly movers unavailable', `${e.message}. Run the ranking_snapshots SQL if the table does not exist yet.`);
+    }
+  }
+
   if (!embeds.length) {
     console.log(`[${feed.id}] weekend overview: no ${group} member competed, nothing to post`);
     await savePings([row]);
+    if (movers && movers.embed) await deliver(ctx, { embeds: [movers.embed], ping: false }, []);
     return;
   }
 
@@ -1761,6 +1853,7 @@ async function runWeekendOverview(feed, ctx, force) {
   } else {
     console.log(`[${feed.id}] no weekendOverview.upcomingUrl in live-feeds.json: the overview goes without upcoming competitions`);
   }
+  if (movers && movers.embed) embeds.push(movers.embed);
   if (upcoming) embeds.push(upcoming);
 
   await savePings([row]); // saved before posting, so a broken table can never cause a message every 15 minutes
@@ -1989,7 +2082,7 @@ async function postMilestones(feed, ctx, detail, trackedIds, resultsByRound, exi
     const count = new Set(rows.map((r) => r && r.competition_id).filter((c) => c && c !== detail.wcaId)).size + 1;
     const milestone = list.has(count);
     await savePings([
-      { feed: feed.id, result_id: `competition-count:${id}`, type: 'single', value: count, wca_id: id, event_id: '333', round_id: null, competition_id: detail.id, tag: 'COUNT', posted: milestone },
+      { feed: feed.id, result_id: `competition-count:${id}`, type: 'single', value: count, wca_id: null, event_id: '333', round_id: null, competition_id: detail.id, tag: 'COUNT', posted: milestone }, // no wca_id: the value is a count, not a result
     ]);
     if (!milestone) continue;
     if (!compInfo) compInfo = { flag: competitionFlag(await getCompetitionCountry(detail.wcaId)) };
