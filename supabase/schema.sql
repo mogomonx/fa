@@ -1398,3 +1398,45 @@ end;
 $$;
  
 revoke all on function public.trigger_live_poll() from public, anon, authenticated;
+
+-- Live page on the site (docs/live.html). Run in the Supabase SQL Editor, then append to supabase/schema.sql. Idempotent.
+
+-- The bot now also saves where and when a result happened (all optional: the bot works without them).
+alter table public.live_pings
+  add column if not exists far boolean default false,
+  add column if not exists competition_name text,
+  add column if not exists round_label text,
+  add column if not exists attempts jsonb,
+  add column if not exists entered_at timestamptz;
+
+-- What the live bot saved for one list, for the live page. live_pings itself stays closed (no policies): this function is
+-- the only way in, and it answers only when the caller may see the list (public / unlisted: anyone with the link,
+-- private: owner and members, admins). The bot's feed id is the list's link name (feed "fa" = list "fa").
+-- Placeholder rows (overviews, alerts, competition counts) have no person and are left out.
+create or replace function public.live_pings_for_list(p_slug text, p_days int default 21)
+returns table (
+  result_id text, type text, value bigint, wca_id text, event_id text, round_id text,
+  competition_id text, competition_name text, round_label text, tag text, posted boolean,
+  far boolean, attempts jsonb, entered_at timestamptz, created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select lp.result_id, lp.type, lp.value, lp.wca_id, lp.event_id, lp.round_id,
+         lp.competition_id, lp.competition_name, lp.round_label, lp.tag, lp.posted,
+         coalesce(lp.far, false), lp.attempts, lp.entered_at, lp.created_at
+  from public.live_pings lp
+  join public.lists l on l.slug = p_slug and l.kind = 'group'
+  where lp.feed = p_slug
+    and public.can_view_list(l.id)
+    and lp.wca_id is not null
+    and lp.result_id not like 'competition-count:%'
+    and lp.created_at >= now() - make_interval(days => least(greatest(coalesce(p_days, 21), 1), 60))
+  order by lp.created_at desc
+  limit 5000;
+$$;
+
+revoke all on function public.live_pings_for_list(text, int) from public;
+grant execute on function public.live_pings_for_list(text, int) to anon, authenticated;
