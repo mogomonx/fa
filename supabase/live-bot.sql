@@ -75,3 +75,4 @@ revoke all on function public.trigger_live_poll() from public, anon, authenticat
 -- Run one poll by hand:  select public.trigger_live_poll();
 
 alter table public.live_pings add column if not exists far boolean default false;
+alter table public.live_pings add column if not exists message_id text;
