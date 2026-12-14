@@ -76,3 +76,19 @@ revoke all on function public.trigger_live_poll() from public, anon, authenticat
 
 alter table public.live_pings add column if not exists far boolean default false;
 alter table public.live_pings add column if not exists message_id text;
+
+create table if not exists public.ranking_snapshots (
+  feed             text        not null,
+  snapshot_date    date        not null,
+  wca_id           text        not null,
+  sor_single_pos   int,
+  sor_single_total int,
+  sor_average_pos  int,
+  sor_average_total int,
+  kinch_pos        int,
+  kinch_score      numeric,
+  created_at       timestamptz not null default now(),
+  primary key (feed, snapshot_date, wca_id)
+);
+alter table public.ranking_snapshots enable row level security;
+revoke all on public.ranking_snapshots from anon, authenticated;
