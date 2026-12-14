@@ -29,6 +29,22 @@
  *   - upcoming preview: 8am the day before a competition starts, the competition with its events and who is going
  *                       (competitions that start on the same day share one post)
  *
+ * More on group feeds:
+ *   - corrections:  when WCA Live later makes an announced result slower (or a DNF), the original Discord message is edited
+ *                   ("Corrected · was 7.00"), not posted again (needs the message_id column of live_pings)
+ *   - milestones:   a quiet "🎉 50th competition" message when a member is at a competition-count milestone (MILESTONES below),
+ *                   counted from their WCA results plus the competition they are at
+ *   - PR streaks:   "🔥 PR streak: 5 competitions in a row" on a member's first PR message of a competition, from their WCA
+ *                   results (competitions in the order the WCA recorded them; a tied PR counts)
+ *   Settings in the feed: "corrections": false, "milestones": false or { "list": [10, 25, ...] }, "streaks": false.
+ *
+ * Watchdog: problems go to a private admin channel (the "admin" key in DISCORD_WEBHOOKS; without it they only go to the log):
+ *   - a round that WCA Live would not let the bot read, a competition with an unfinished round of group members where no new
+ *     result has come in for hours (silentHours, default 3, only between dayStart 8 and dayEnd 20 local time), a failed run or
+ *     step, Discord refusing a message, upcoming.json unreadable, WCA history unreadable for the weekend overview.
+ *   Each problem is sent once (remembered in live_pings as "watchdog:<kind>:<key>"). Settings in the feed: "watchdog": false, or
+ *   { "enabled": true, "silentHours": 3, "timezone": "Australia/Brisbane", "dayStart": 8, "dayEnd": 20 }.
+ *
  * Environment:
  *   SUPABASE_URL, SUPABASE_SERVICE_KEY   repository secrets (already used by the other workflows)
  *   DISCORD_WEBHOOKS                     JSON: {"fa": "<webhook url>", "oceania": "<webhook url>"}
@@ -36,7 +52,8 @@
  *   MAX_AGE_MINUTES=1440                 manual testing: look back this far and ignore what was already saved
  *                                        (a real run then posts old results again; a dry run only prints them)
  *   MAX_POSTS=3                          manual testing: post at most this many messages per feed
- *   TEST_MESSAGE=true                    only send a sample message to each feed's channel, then stop
+ *   TEST_MESSAGE=true                    only send a sample message to each feed's channel (and a test alert to the admin
+ *                                        channel), then stop
  *   UPCOMING_PREVIEW=true                manual testing: only the upcoming preview, now, for the next competition day
  *                                        (nothing is saved or checked, so it never blocks the real preview)
  *   LIVE_COMPETITION_IDS="11886,11900"   extra WCA Live competition ids to check (optional)
@@ -84,6 +101,8 @@ const OVERVIEWS_ONLY = String(process.env.OVERVIEWS_ONLY || '').toLowerCase() ==
 const ONLY_FEED = String(process.env.ONLY_FEED || '').trim().toLowerCase();
 const RANKINGS_CORE = process.env.RANKINGS_CORE || path.join(__dirname, '..', 'docs', 'js', 'rankings-core.js');
 const ROUND_BATCH = 8;
+// Competition-count milestones: a message when a member is at their 10th, 25th, ... competition.
+const MILESTONES = [10, 25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000];
 const COMPETITION_LIMIT = 300;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -161,11 +180,13 @@ async function sb(method, pathAndQuery, body, extraHeaders) {
   return text ? JSON.parse(text) : null;
 }
 
+// Returns the id of the posted message (the webhook is called with wait=true), or true when Discord gave none, or false.
 async function postDiscord(url, payload) {
+  const target = url + (url.includes('?') ? '&' : '?') + 'wait=true';
   for (let attempt = 1; attempt <= 5; attempt++) {
     let res;
     try {
-      res = await fetch(url, {
+      res = await fetch(target, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
@@ -174,7 +195,10 @@ async function postDiscord(url, payload) {
       await sleep(attempt * 2000);
       continue;
     }
-    if (res.ok) return true;
+    if (res.ok) {
+      const info = await res.json().catch(() => null);
+      return info && info.id ? String(info.id) : true;
+    }
     if (res.status === 429) {
       const info = await res.json().catch(() => ({}));
       await sleep((Number(info.retry_after) || 1) * 1000 + 250);
@@ -189,6 +213,36 @@ async function postDiscord(url, payload) {
     return false;
   }
   return false;
+}
+
+// Reads (GET, returns the message) or edits (PATCH, returns true) a message the webhook posted. null when it is gone or fails.
+async function discordMessage(webhook, id, method, payload) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let res;
+    try {
+      res = await fetch(`${webhook}/messages/${encodeURIComponent(id)}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+    } catch (e) {
+      await sleep(attempt * 2000);
+      continue;
+    }
+    if (res.ok) return method === 'GET' ? await res.json().catch(() => null) : true;
+    if (res.status === 429) {
+      const info = await res.json().catch(() => ({}));
+      await sleep((Number(info.retry_after) || 1) * 1000 + 250);
+      continue;
+    }
+    if (res.status >= 500) {
+      await sleep(attempt * 2000);
+      continue;
+    }
+    console.warn(`Discord ${method} of message ${id} failed (HTTP ${res.status})`);
+    return null;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +556,7 @@ function groupMessage(feed, comp, g, nameOf = (id) => id, avatar = null, opts = 
     const line = passedLine(feed, g.round.eventId, e.type, g.stats && g.stats.passed && g.stats.passed[e.type], multi, nameOf);
     if (line) notes.push(line);
   }
+  if (g.streak >= 2) notes.push(`🔥 PR streak: ${g.streak} competitions in a row`);
   const embeds = [
     topEmbed(feed, {
       color,
@@ -565,7 +620,7 @@ async function loadPings(feedId, extraFilter) {
     const page = await sb(
       'GET',
       `/rest/v1/live_pings?feed=eq.${encodeURIComponent(feedId)}${extraFilter}` +
-        `&select=result_id,type,value,wca_id,event_id&order=result_id,type,value&limit=1000&offset=${offset}`
+        `&select=*&order=result_id,type,value&limit=1000&offset=${offset}`
     );
     rows.push(...page);
     if (page.length < 1000) return rows;
@@ -585,29 +640,46 @@ async function loadPingsSafe(feedId, extraFilter) {
   }
 }
 
-// The "far" column (an announced FaR, counted in the weekend overview) comes from supabase/live-bot.sql. If the table does
-// not have it yet, rows are saved without it, so a missing column can never stop the bot.
-let farColumn = true;
-const withoutFar = (row) => {
-  const { far, ...rest } = row;
-  return rest;
+// Optional columns of live_pings that come from supabase/live-bot.sql: "far" (an announced FaR, counted in the weekend overview)
+// and "message_id" (the Discord message, so a correction can edit it). If the table does not have one yet, rows are saved
+// without it, so a missing column can never stop the bot.
+const OPTIONAL_COLUMNS = ['far', 'message_id'];
+const missingColumns = new Set();
+const stripMissing = (row) => {
+  if (!missingColumns.size) return row;
+  const copy = { ...row };
+  for (const c of missingColumns) delete copy[c];
+  return copy;
 };
 
 async function savePings(rows) {
   if (DRY_RUN || !rows.length) return;
   const send = (list) =>
-    sb('POST', '/rest/v1/live_pings?on_conflict=feed,result_id,type,value', list, { Prefer: 'resolution=ignore-duplicates,return=minimal' });
+    sb('POST', '/rest/v1/live_pings?on_conflict=feed,result_id,type,value', list.map(stripMissing), { Prefer: 'resolution=ignore-duplicates,return=minimal' });
   for (let i = 0; i < rows.length; i += 200) {
     const chunk = rows.slice(i, i + 200);
-    try {
-      await send(farColumn ? chunk : chunk.map(withoutFar));
-    } catch (e) {
-      if (!farColumn || !/\bfar\b/.test(e.message)) throw e;
-      farColumn = false;
-      console.warn('live_pings has no "far" column yet (run the SQL from the chat); saving without it, so FaRs are not counted in the weekend overview');
-      await send(chunk.map(withoutFar));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await send(chunk);
+        break;
+      } catch (e) {
+        const column = OPTIONAL_COLUMNS.find((c) => !missingColumns.has(c) && new RegExp(`\\b${c}\\b`).test(e.message));
+        if (!column || attempt >= OPTIONAL_COLUMNS.length) throw e;
+        missingColumns.add(column);
+        console.warn(`live_pings has no "${column}" column yet (run the SQL from the chat); saving without it${column === 'far' ? ', so FaRs are not counted in the weekend overview' : ', so corrections cannot edit messages'}`);
+      }
     }
   }
+}
+
+// Removes one saved row (used when a correction replaces it).
+async function deletePing(row) {
+  if (DRY_RUN) return;
+  await sb(
+    'DELETE',
+    `/rest/v1/live_pings?feed=eq.${encodeURIComponent(row.feed)}&result_id=eq.${encodeURIComponent(row.result_id)}` +
+      `&type=eq.${encodeURIComponent(row.type)}&value=eq.${row.value}`
+  );
 }
 
 // What a dry run prints instead of sending (the colour codes are removed so the log stays readable).
@@ -647,6 +719,46 @@ async function deliver(ctx, message, mentionIdsIn) {
   const ok = await postDiscord(ctx.webhook, payload);
   if (POST_DELAY_MS > 0) await sleep(POST_DELAY_MS);
   return ok;
+}
+
+const DISCORD_WEBHOOK_RE = /^https:\/\/(canary\.|ptb\.)?discord(app)?\.com\/api\/webhooks\//;
+
+// ---------------------------------------------------------------------------
+// Watchdog: problems go to the private admin channel (the "admin" webhook), each one only once.
+// ---------------------------------------------------------------------------
+
+let ADMIN = null; // { feedId: 'admin', webhook, roleId: null }, set in main(); null = alerts only go to the log
+const hashOf = (text) => {
+  let h = 5381;
+  for (const ch of String(text)) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return h.toString(36);
+};
+const COLOR_ALERT = 0xe5484d;
+
+// kind + key identify the problem (it is remembered in live_pings, so it is only sent once). Never throws.
+async function alertAdmin(feedId, kind, key, title, text) {
+  try {
+    console.warn(`[watchdog] ${title}: ${text}`);
+    if (!ADMIN) return;
+    const resultId = `watchdog:${kind}:${key}`;
+    let canSave = true;
+    try {
+      if ((await loadPingsSafe(feedId, `&result_id=eq.${encodeURIComponent(resultId)}`)).length) return;
+    } catch (e) {
+      // Supabase is not readable (that is often the problem itself): without the memory, send at most one alert an hour.
+      canSave = false;
+      if (new Date().getUTCMinutes() >= 15) return;
+    }
+    if (canSave) {
+      await savePings([
+        { feed: feedId, result_id: resultId, type: 'single', value: 0, wca_id: null, event_id: '333', round_id: null, competition_id: null, tag: 'ALERT', posted: false },
+      ]);
+    }
+    const embed = { color: COLOR_ALERT, title: `⚠️ ${title}`.slice(0, 256), description: String(text).slice(0, 4000), timestamp: new Date().toISOString() };
+    await deliver(ADMIN, { embeds: [embed], ping: false }, []);
+  } catch (e) {
+    console.warn(`[watchdog] could not send an alert (${e.message})`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,6 +1147,46 @@ function looksComplete(results) {
   );
 }
 
+// Is a round finished? Live's own "finished" flag when it exists, else the next round of the event has results, else it
+// looks complete (see looksComplete).
+function isRoundFinished(detail, round, results, resultsByRound) {
+  const next = detail.rounds.find((r) => r.eventId === round.eventId && (r.number || 0) === (round.number || 0) + 1);
+  const meta = resultsByRound.meta && resultsByRound.meta.get(round.id);
+  if (meta && typeof meta.finished === 'boolean') return meta.finished;
+  if (next && (resultsByRound.get(next.id) || []).length > 0) return true;
+  return looksComplete(results);
+}
+
+// Watchdog: a competition in progress where a round with group members is still unfinished, but no result has been entered for
+// hours (daytime only: nobody is cubing overnight). Reported once per silence (a new result starts a new one).
+async function checkSilence(feed, detail, trackedIds, resultsByRound) {
+  const cfg = feed.watchdog === false ? null : typeof feed.watchdog === 'object' && feed.watchdog ? feed.watchdog : {};
+  if (!cfg || cfg.enabled === false) return;
+  const silentHours = cfg.silentHours || 3;
+  const hour = localParts(Date.now(), cfg.timezone || 'Australia/Brisbane').hour;
+  if (hour < (cfg.dayStart === undefined ? 8 : cfg.dayStart) || hour >= (cfg.dayEnd === undefined ? 20 : cfg.dayEnd)) return;
+  const hasData = (r) => (r.attempts || []).some((a) => a && a.result !== 0) || (typeof r.best === 'number' && r.best !== 0);
+  let newest = 0;
+  const open = [];
+  for (const round of detail.rounds) {
+    const results = resultsByRound.get(round.id) || [];
+    for (const r of results) if (hasData(r)) newest = Math.max(newest, Date.parse(r.enteredAt) || 0);
+    if (!results.some((r) => r.person && r.person.wcaId && trackedIds.has(r.person.wcaId.toUpperCase()))) continue;
+    if (!isRoundFinished(detail, round, results, resultsByRound)) open.push(`${shortEvent(round.eventId, round.eventName)} ${roundLabelOf(round)}`);
+  }
+  const silentFor = Date.now() - newest;
+  if (!newest || !open.length || silentFor < silentHours * 3600000 || silentFor > 12 * 3600000) return;
+  await alertAdmin(
+    feed.id,
+    'silent',
+    `${detail.id}:${new Date(newest).toISOString().slice(0, 16)}`,
+    `No new results at ${detail.name}`,
+    `The newest result was entered <t:${Math.floor(newest / 1000)}:R>, but ${open.slice(0, 5).join(', ')}${open.length > 5 ? ` +${open.length - 5} more` : ''} ` +
+      `with ${groupLabel(feed)} members ${open.length === 1 ? 'is' : 'are'} not finished. WCA Live may be stuck, or the competition is paused. ` +
+      `https://live.worldcubeassociation.org/competitions/${detail.id}`
+  );
+}
+
 // The footer is a tally such as "4 PRs · 1 NR · 5 advancing" (records counted from the tags shown in the lines).
 function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, nameOf) {
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
@@ -1105,13 +1257,7 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
     const sameEvent = detail.rounds.filter((r) => r.eventId === round.eventId);
     const number = round.number || 0;
     const isFinal = number === Math.max(...sameEvent.map((r) => r.number || 0));
-    const next = sameEvent.find((r) => (r.number || 0) === number + 1);
-    const meta = resultsByRound.meta && resultsByRound.meta.get(round.id);
-    let finished;
-    if (meta && typeof meta.finished === 'boolean') finished = meta.finished;
-    else if (next && (resultsByRound.get(next.id) || []).length > 0) finished = true;
-    else finished = looksComplete(results);
-    if (!finished) continue;
+    if (!isRoundFinished(detail, round, results, resultsByRound)) continue;
     seen.add(keyOf(resultId, 'single', 0));
 
     const row = {
@@ -1156,11 +1302,13 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
 
 // ---------------------------------------------------------------------------
 // Weekend overview: Monday morning (default 8am Brisbane time = AEST), one quiet set of messages: a header with the tally
-// of PRs / NRs / FaRs / podiums, then every group member's results at the competitions of the weekend (Friday to Sunday)
-// with a line for whoever got the most PRs at each, then the next upcoming competitions with who is going.
+// of PRs / NRs / FaRs / podiums, then for each competition of the weekend (Friday to Sunday) every group member with
+// their PRs, PR2s and PR3s (a result that is their best, second best or third best ever in that event and type; judged
+// against their WCA history), a line for whoever got the most PRs, then the next upcoming competitions with who is going.
 // Settings (all optional) in the feed: "weekendOverview": { "enabled": true, "timezone": "Australia/Brisbane", "hour": 8,
-// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5, "mostPrsMin": 3 }, or false to
-// switch it off. mostPrsMin = the fewest PRs that earn the "Most PRs" line at a competition (default 3).
+// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5, "mostPrsMin": 3,
+// "podiumLines": true }, or false to switch it off. mostPrsMin = the fewest PRs that earn the "Most PRs" line at a competition
+// (default 3); podiumLines = list podium places under the PRs (default true).
 // Remembered in live_pings as "weekend-overview:<Friday's date>", so it posts once per weekend.
 // ---------------------------------------------------------------------------
 
@@ -1190,38 +1338,136 @@ function dateRange(start, end) {
   return end && end !== start ? `${fmt(start)} – ${fmt(end)}` : fmt(start);
 }
 
-// "3x3 🥈 8.80 PR ao5, 6.23 single · 2x2 ..." for one person at one competition (a medal when they made the podium).
-function personEventsText(feed, events) {
-  const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
-  const tagText = (tag) => (tag && tags.has(tag) ? ` ${(feed.labels && feed.labels[tag]) || tag}` : '');
-  const out = [];
-  for (const eventId of Object.keys(EVENT_SHORT)) {
-    const ev = events.get(eventId);
-    if (!ev || (!ev.single && !ev.average)) continue;
-    const avgName = MEAN_EVENTS.has(eventId) ? 'mo3' : 'ao5';
-    const parts = [];
-    if (ev.average) parts.push(`${formatValue(eventId, 'average', ev.average)}${tagText(ev.aTag)} ${avgName}`);
-    if (ev.single) parts.push(`${formatValue(eventId, 'single', ev.single)}${tagText(ev.sTag)} single`);
-    out.push(`${EVENT_SHORT[eventId]}${ev.place ? ` ${MEDALS[ev.place - 1]}` : ''} ${parts.join(', ')}`);
-  }
-  return out.join(' · ');
+const EVENT_ORDER = Object.keys(EVENT_SHORT);
+const avgLabel = (eventId) => (MEAN_EVENTS.has(eventId) ? 'Mo3' : 'Ao5');
+
+// Keeps the three best (lowest) values of a person's results in one event and type.
+function addHistory(history, eventId, type, value) {
+  if (!(value > 0)) return;
+  const ev = history[eventId] || (history[eventId] = { single: [], average: [] });
+  const list = ev[type];
+  list.push(value);
+  list.sort((a, b) => a - b);
+  if (list.length > 3) list.length = 3;
 }
 
-// The records a person got at one competition, counted from the same tags the lines show.
-// PR counts every single and every average, prEvents the events that have at least one PR.
-function countTags(tags, events) {
-  const out = { PR: 0, NR: 0, CR: 0, WR: 0, prEvents: 0 };
-  for (const ev of events.values()) {
-    let hasPr = false;
-    for (const t of [ev.sTag, ev.aTag]) {
-      if (t && tags.has(t) && out[t] !== undefined) {
-        out[t]++;
-        if (t === 'PR') hasPr = true;
+// All official results of one person from the WCA API, read once per run (null when they cannot be read).
+const personResultsCache = new Map();
+async function personResults(wcaId) {
+  if (!personResultsCache.has(wcaId)) {
+    const rows = await fetchJson(`${WCA_API}/persons/${encodeURIComponent(wcaId)}/results`, `WCA API results ${wcaId}`);
+    personResultsCache.set(wcaId, Array.isArray(rows) ? rows : null);
+    await sleep(300);
+  }
+  return personResultsCache.get(wcaId);
+}
+
+// The three best official singles and averages of one person per event (WCA API, all their results), without the
+// competitions in `exclude` (the weekend's own, in case the WCA has already published them). null when it cannot be read.
+async function loadHistory(wcaId, exclude) {
+  const rows = await personResults(wcaId);
+  if (!rows) return null;
+  const history = {};
+  for (const r of rows) {
+    if (!r || exclude.has(r.competition_id)) continue;
+    addHistory(history, r.event_id, 'single', r.best);
+    if (r.event_id !== '333mbf') addHistory(history, r.event_id, 'average', r.average);
+  }
+  return history;
+}
+
+// A person's competitions in the order the WCA recorded their results (the result id grows with the upload), each with
+// whether they set a PR there: a result at least as good as their best before it, or their first result in an event
+// (a tied PR counts). null when the rows have no result ids.
+function prTimeline(rows) {
+  if (!rows.every((r) => r && Number.isFinite(r.id))) return null;
+  const comps = new Map();
+  for (const r of rows) {
+    const c = comps.get(r.competition_id) || { id: r.competition_id, first: Infinity, rows: [] };
+    c.first = Math.min(c.first, r.id);
+    c.rows.push(r);
+    comps.set(r.competition_id, c);
+  }
+  const best = new Map();
+  const out = [];
+  for (const c of [...comps.values()].sort((a, b) => a.first - b.first)) {
+    let hadPr = false;
+    const mins = new Map();
+    for (const r of c.rows) {
+      for (const [type, v] of [['single', r.best], ['average', r.event_id === '333mbf' ? null : r.average]]) {
+        if (!(v > 0)) continue;
+        const k = `${r.event_id}|${type}`;
+        const b = best.get(k);
+        if (b === undefined || v <= b) hadPr = true;
+        if (mins.get(k) === undefined || v < mins.get(k)) mins.set(k, v);
       }
     }
-    if (hasPr) out.prEvents++;
+    for (const [k, v] of mins) if (best.get(k) === undefined || v < best.get(k)) best.set(k, v);
+    out.push({ id: c.id, hadPr });
   }
   return out;
+}
+
+// The PR streak including the competition the person is at now (which has a PR, or there would be no message): the
+// competitions before it in a row with a PR, plus one. null when it cannot be worked out.
+async function prStreak(wcaId, currentCompetition) {
+  const rows = await personResults(wcaId);
+  const timeline = rows && prTimeline(rows);
+  if (rows && !timeline && !prStreak.warned) {
+    prStreak.warned = true;
+    console.warn('WCA API results have no result ids, so PR streaks cannot be worked out (left out of the messages)');
+  }
+  if (!timeline) return null;
+  const before = timeline.filter((c) => c.id !== currentCompetition);
+  let n = 0;
+  for (let i = before.length - 1; i >= 0 && before[i].hadPr; i--) n++;
+  return n + 1;
+}
+
+// The weekend results that are among a person's three best ever in an event and type: level 1 = PR, 2 = PR2, 3 = PR3.
+// The level is 1 + the number of strictly better results (before the weekend and at it), so a tie shares a level.
+// events: Map(eventId -> { singles: Map(value -> tag), averages: Map(value -> tag) }). Without a readable history only the
+// results WCA Live tagged are used (the best one per event and type, as level 1).
+// Sorted: PRs first, then PR2, then PR3; inside a level in WCA event order, average before single.
+function weekendItems(events, history) {
+  const items = [];
+  for (const [eventId, ev] of events) {
+    for (const type of ['single', 'average']) {
+      const map = type === 'single' ? ev.singles : ev.averages;
+      if (!map.size) continue;
+      const values = [...map.keys()].sort((a, b) => a - b);
+      if (history) {
+        const own = (history[eventId] && history[eventId][type]) || [];
+        for (const value of values) {
+          const level = 1 + own.filter((x) => x < value).length + values.filter((x) => x < value).length;
+          if (level <= 3) items.push({ eventId, type, level, value, tag: map.get(value) || null });
+        }
+      } else {
+        const value = values.find((v) => map.get(v));
+        if (value !== undefined) items.push({ eventId, type, level: 1, value, tag: map.get(value) });
+      }
+    }
+  }
+  const order = (i) => EVENT_ORDER.indexOf(i.eventId) * 2 + (i.type === 'average' ? 0 : 1);
+  return items.sort((a, b) => a.level - b.level || order(a) - order(b));
+}
+
+// One person's block: the name, then "* 2x2 PR Ao5: 3.50" lines (PR, PR2, PR3 in order), then podiums.
+function personBlock(feed, name, items, events, opts) {
+  const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
+  const lines = items.map((i) => {
+    const record = i.tag && i.tag !== 'PR' && tags.has(i.tag) ? ` (${(feed.labels && feed.labels[i.tag]) || i.tag})` : '';
+    const type = i.type === 'single' ? 'Single' : avgLabel(i.eventId);
+    return `* ${EVENT_SHORT[i.eventId]} ${i.level === 1 ? 'PR' : `PR${i.level}`} ${type}: ${formatValue(i.eventId, i.type, i.value)}${record}`;
+  });
+  if (!lines.length) lines.push('* No new PRs');
+  if (opts.podiumLines && events) {
+    for (const eventId of EVENT_ORDER) {
+      const ev = events.get(eventId);
+      if (ev && ev.place) lines.push(`* ${EVENT_SHORT[eventId]} ${MEDALS[ev.place - 1]} Podium`);
+    }
+  }
+  return `**${escapeMd(name)}**\n${lines.join('\n')}\n`;
 }
 
 // "🏅 Most PRs: **A** · 7 PRs in 4 events" (ties: "**A** and **B** · 7 PRs each"); nothing below the minimum.
@@ -1372,8 +1618,34 @@ async function runWeekendOverview(feed, ctx, force) {
   const color = embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []);
   const tagSet = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
   const mostPrsMin = cfg.mostPrsMin === undefined ? 3 : cfg.mostPrsMin;
+  const podiumLines = cfg.podiumLines !== false;
   const fields = await loadSchemaFields();
   const group = groupLabel(feed);
+
+  // What is known about each person from before the weekend: their three best official results per event and type
+  // (WCA API, the weekend's own competitions left out), plus what this bot saw tagged in the last 3 weeks elsewhere
+  // (the WCA publishes results days after a competition).
+  const weekendLive = new Set(weekendComps.map((c) => String(c.id)));
+  const weekendWca = new Set(weekendComps.map((c) => c.wcaId).filter(Boolean));
+  let recentSaved = [];
+  try {
+    const since = encodeURIComponent(new Date(Date.now() - 21 * 86400000).toISOString());
+    recentSaved = (await loadPingsSafe(feed.id, `&created_at=gte.${since}`)).filter((r) => r.wca_id && !weekendLive.has(String(r.competition_id)));
+  } catch (e) {
+    console.warn(`[${feed.id}] could not read the recently announced results (${e.message}); PR2 and PR3 rely on the WCA history only`);
+  }
+  const historyMemo = new Map();
+  const historyFor = async (id) => {
+    if (!historyMemo.has(id)) {
+      const h = await loadHistory(id, weekendWca);
+      if (h) for (const r of recentSaved) if (r.wca_id === id) addHistory(h, r.event_id, r.type, r.value);
+      historyMemo.set(id, h);
+      await sleep(300);
+    }
+    return historyMemo.get(id);
+  };
+  const noHistory = [];
+
   const total = { PR: 0, NR: 0, CR: 0, WR: 0, podiums: 0 };
   const everyone = new Set(); // group members who competed at the weekend's competitions
   const competitionIds = [];
@@ -1385,7 +1657,7 @@ async function runWeekendOverview(feed, ctx, force) {
     if (!tracked.size) continue;
     competitionIds.push(detail.id);
     tracked.forEach((id) => everyone.add(id));
-    const people = new Map(); // wcaId -> Map(eventId -> { single, sTag, average, aTag, place })
+    const people = new Map(); // wcaId -> Map(eventId -> { singles: Map(value -> tag), averages: Map(value -> tag), place })
     const resultsByRound = await loadRoundResults(detail.rounds);
     for (const round of detail.rounds) {
       for (const res of resultsByRound.get(round.id) || []) {
@@ -1393,12 +1665,10 @@ async function runWeekendOverview(feed, ctx, force) {
         if (!id || !tracked.has(id)) continue;
         if (!people.has(id)) people.set(id, new Map());
         const events = people.get(id);
-        if (!events.has(round.eventId)) events.set(round.eventId, { single: null, sTag: null, average: null, aTag: null, place: 0 });
+        if (!events.has(round.eventId)) events.set(round.eventId, { singles: new Map(), averages: new Map(), place: 0 });
         const ev = events.get(round.eventId);
-        if (res.best > 0 && (!ev.single || res.best < ev.single)) [ev.single, ev.sTag] = [res.best, res.singleRecordTag];
-        else if (res.best > 0 && res.best === ev.single && !ev.sTag) ev.sTag = res.singleRecordTag;
-        if (res.average > 0 && (!ev.average || res.average < ev.average)) [ev.average, ev.aTag] = [res.average, res.averageRecordTag];
-        else if (res.average > 0 && res.average === ev.average && !ev.aTag) ev.aTag = res.averageRecordTag;
+        if (res.best > 0) ev.singles.set(res.best, ev.singles.get(res.best) || res.singleRecordTag || null);
+        if (res.average > 0 && round.eventId !== '333mbf') ev.averages.set(res.average, ev.averages.get(res.average) || res.averageRecordTag || null);
       }
     }
 
@@ -1425,28 +1695,35 @@ async function runWeekendOverview(feed, ctx, force) {
       }
     }
 
-    const counts = new Map();
-    for (const [id, events] of people) {
-      const c = countTags(tagSet, events);
-      counts.set(id, c);
-      for (const t of ['PR', 'NR', 'CR', 'WR']) total[t] += c[t];
-    }
-
     const names = [...tracked].map((id) => [id, members.get(id) || (detail.competitors.find((c) => c.wcaId && c.wcaId.toUpperCase() === id) || {}).name || id]);
     names.sort((a, b) => a[1].localeCompare(b[1]));
     const nameById = new Map(names);
-    const lines = [`${tracked.size} ${group} member${tracked.size === 1 ? '' : 's'} competed`];
-    const best = mostPrsLine(counts, (id) => nameById.get(id) || id, mostPrsMin);
-    if (best) lines.push(best);
-    const noResults = [];
+    const counts = new Map();
+    const blocks = [];
     for (const [id, name] of names) {
-      const text = people.has(id) ? personEventsText(feed, people.get(id)) : '';
-      if (text) lines.push(`**${escapeMd(name)}** · ${text}`);
-      else noResults.push(escapeMd(name));
+      const events = people.get(id) || null;
+      let items = [];
+      if (events) {
+        const history = await historyFor(id);
+        if (!history && !noHistory.includes(name)) noHistory.push(name);
+        items = weekendItems(events, history);
+        const levelOne = items.filter((i) => i.level === 1);
+        counts.set(id, { PR: levelOne.length, prEvents: new Set(levelOne.map((i) => i.eventId)).size });
+        total.PR += levelOne.length;
+        for (const ev of events.values()) {
+          for (const tag of [...ev.singles.values(), ...ev.averages.values()]) {
+            if (tag && tagSet.has(tag) && total[tag] !== undefined && tag !== 'PR') total[tag]++;
+          }
+        }
+      }
+      blocks.push(personBlock(feed, name, items, events, { podiumLines }));
     }
-    if (noResults.length) lines.push(`No valid results: ${noResults.join(', ')}`);
+    const lines = [];
+    const best = mostPrsLine(counts, (id) => nameById.get(id) || id, mostPrsMin);
+    if (best) lines.push(`${best}\n`);
+    lines.push(...blocks);
     const flag = competitionFlag(await getCompetitionCountry(detail.wcaId));
-    const title = `${flag ? `${flag} ` : ''}${detail.name} · ${dateRange(comp.startDate, comp.endDate)}`;
+    const title = `${flag ? `${flag} ` : ''}${detail.name} - ${tracked.size} ${group} Competitor${tracked.size === 1 ? '' : 's'}`;
     embeds.push(...packEmbeds(title, detail.wcaId ? `https://www.worldcubeassociation.org/competitions/${detail.wcaId}` : null, lines, color));
   }
 
@@ -1463,14 +1740,14 @@ async function runWeekendOverview(feed, ctx, force) {
   for (const t of ['NR', 'CR', 'WR']) if (total[t]) tally.push(plural(total[t], (feed.labels && feed.labels[t]) || t));
   if (fars) tally.push(plural(fars, recordLabel(feed)));
   if (total.podiums) tally.push(plural(total.podiums, 'podium'));
-  const header = {
-    color,
-    title: `Weekend overview · ${dateRange(friday, sunday)}`,
-    description:
-      `**${tally.length ? tally.join(' · ') : 'No records this weekend'}**\n` +
-      `${plural(competitionIds.length, 'competition')} · ${plural(everyone.size, `${group} member`)}`,
-  };
-  embeds.unshift(header);
+  let headerText =
+    `**${tally.length ? tally.join(' · ') : 'No records this weekend'}**\n` +
+    `${plural(competitionIds.length, 'competition')} · ${plural(everyone.size, `${group} member`)}`;
+  if (noHistory.length) {
+    headerText += `\n⚠️ Could not read the WCA history of ${noHistory.map(escapeMd).join(', ')}: only the PRs tagged by WCA Live are shown for them (no PR2 / PR3).`;
+    await alertAdmin(feed.id, 'weekend-history', friday, 'Weekend overview: WCA history unreadable', `Could not read the WCA results of ${noHistory.join(', ')}, so PR2 and PR3 are missing for them in the weekend overview.`);
+  }
+  embeds.unshift({ color, title: `Weekend overview · ${dateRange(friday, sunday)}`, description: headerText.slice(0, 4000) });
 
   let upcoming = null;
   if (cfg.upcomingUrl) {
@@ -1538,6 +1815,7 @@ async function runUpcomingPreview(feed, ctx, force) {
     data = await loadUpcoming(url);
   } catch (e) {
     console.warn(`[${feed.id}] upcoming preview: could not read upcoming.json (${e.message})`);
+    await alertAdmin(feed.id, 'upcoming', now.date, 'Upcoming preview: upcoming.json unreadable', `${e.message}. No preview can be posted until it can be read.`);
     return;
   }
   if (data.skipped) return;
@@ -1547,7 +1825,15 @@ async function runUpcomingPreview(feed, ctx, force) {
   const startDate = force ? all.map((c) => c.date).filter((d) => d > now.date).sort()[0] : tomorrow;
   const comps = startDate ? all.filter((c) => c.date === startDate).sort((a, b) => String(a.name).localeCompare(String(b.name))) : [];
   if (!comps.length) {
-    if (force) console.log(`[${feed.id}] upcoming preview: no upcoming competition in upcoming.json`);
+    if (force) {
+      const latest = all.map((c) => c.date).sort().pop();
+      console.log(
+        `[${feed.id}] upcoming preview: ` +
+          (!all.length
+            ? 'upcoming.json has no competitions at all (nobody from the list is registered anywhere yet)'
+            : `upcoming.json has ${all.length} competition(s), but none starts after today (the latest starts ${latest})`)
+      );
+    }
     return;
   }
 
@@ -1581,6 +1867,144 @@ async function runUpcomingPreview(feed, ctx, force) {
   console.log(`[${feed.id}] upcoming preview for ${startDate}: ${DRY_RUN ? 'would post' : 'posted'} ${sent} message(s) for ${comps.length} competition(s)`);
 }
 
+// Keeps only what Discord accepts back when an embed it sent is edited.
+function cleanEmbed(e) {
+  const out = {};
+  for (const k of ['color', 'title', 'description', 'url', 'timestamp']) if (e[k] !== undefined) out[k] = e[k];
+  if (e.author) {
+    out.author = { name: e.author.name };
+    if (e.author.url) out.author.url = e.author.url;
+    if (e.author.icon_url) out.author.icon_url = e.author.icon_url;
+  }
+  if (e.footer) out.footer = { text: e.footer.text };
+  if (e.fields) out.fields = e.fields.map((f) => ({ name: f.name, value: f.value, inline: !!f.inline }));
+  return out;
+}
+
+// The embeds of an announced message after a correction: the new value in the title, the solves from Live, a "Corrected" line,
+// and a note on the stats card (its rank figures are not worked out again). null when the card cannot be found.
+function correctedEmbeds(feed, embeds, row, attempts, newValue) {
+  const label = typeLabel(row.event_id, row.type).toUpperCase();
+  const oldText = `${label}: ${formatValue(row.event_id, row.type, row.value)}`;
+  const newText = `${label}: ${formatValue(row.event_id, row.type, newValue)}`;
+  const start = `${shortEvent(row.event_id)} `;
+  let i = embeds.findIndex((e) => e.title && e.title.startsWith(start) && e.title.includes(oldText));
+  if (i < 0) i = embeds.findIndex((e) => e.title && e.title.includes(oldText));
+  if (i < 0) return null;
+  const out = embeds.map(cleanEmbed);
+  const top = out[i];
+  top.title = top.title.replace(oldText, newText).slice(0, 256);
+  let description = (top.description || '').replace(/^✏️ \*\*Corrected\*\*[^\n]*\n/, '');
+  const solves = solvesLine(feed, row.event_id, attempts);
+  if (solves) description = description.replace(/```(?:ansi)?\nSolves:[\s\S]*?\n```/, () => codeBlock([solves], feed.colors !== false));
+  top.description = `✏️ **Corrected** · was ${formatValue(row.event_id, row.type, row.value)}\n${description}`.slice(0, 4000);
+  const stats = out[i + 1];
+  if (stats && !stats.title && !(stats.description || '').includes('before the correction')) {
+    stats.description = `_The rank figures are from before the correction._\n${stats.description || ''}`.slice(0, 4000);
+  }
+  return out;
+}
+
+// When WCA Live later makes an announced result slower (or a DNF), the original Discord message is edited and the saved row
+// is replaced with the new value, so the new value is not announced again and later PRs are judged against it. A result that
+// only got better in the same round is not a correction: it is announced as a new result by the normal flow.
+// Returns the saved rows with the corrected ones replaced.
+async function applyCorrections(feed, ctx, detail, existing, resultsByRound) {
+  if (feed.corrections === false) return existing;
+  const current = new Map();
+  for (const round of detail.rounds) for (const res of resultsByRound.get(round.id) || []) current.set(String(res.id), res);
+  const out = [];
+  for (const row of existing) {
+    const res = row.wca_id && (row.type === 'single' || row.type === 'average') ? current.get(String(row.result_id)) : null;
+    const now = res ? (row.type === 'single' ? res.best : res.average) : null;
+    if (typeof now !== 'number' || now === 0 || now === row.value || (now > 0 && now < row.value)) {
+      out.push(row);
+      continue;
+    }
+    // Slower than announced (now > value) or no longer valid (DNF / DNS): a correction.
+    const text = `${EVENT_SHORT[row.event_id] || row.event_id} ${row.type} ${formatValue(row.event_id, row.type, row.value)} -> ${formatValue(row.event_id, row.type, now)} (${row.wca_id}, ${detail.name})`;
+    if (DRY_RUN) {
+      console.log(`[dry run] would ${row.message_id ? `edit message ${row.message_id} for` : 'record'} the correction ${text}`);
+      out.push(row);
+      continue;
+    }
+    console.log(`[${feed.id}] correction: ${text}`);
+    if (row.posted && row.message_id) {
+      const msg = await discordMessage(ctx.webhook, row.message_id, 'GET');
+      const embeds = msg && Array.isArray(msg.embeds) ? correctedEmbeds(feed, msg.embeds, row, res.attempts, now) : null;
+      if (embeds) {
+        const done = await discordMessage(ctx.webhook, row.message_id, 'PATCH', { content: msg.content || '', embeds, allowed_mentions: { parse: [] } });
+        if (!done) console.warn(`[${feed.id}] could not edit message ${row.message_id}`);
+        if (POST_DELAY_MS > 0) await sleep(POST_DELAY_MS);
+      } else {
+        console.warn(`[${feed.id}] message ${row.message_id} is gone or its card was not found; only the saved result is corrected`);
+      }
+    }
+    const replacement =
+      now > 0 && !existing.some((r) => r.result_id === row.result_id && r.type === row.type && r.value === now)
+        ? {
+            feed: row.feed,
+            result_id: row.result_id,
+            type: row.type,
+            value: now,
+            wca_id: row.wca_id,
+            event_id: row.event_id,
+            round_id: row.round_id,
+            competition_id: row.competition_id,
+            tag: row.tag,
+            posted: row.posted,
+            far: false,
+            message_id: row.message_id || null,
+          }
+        : null;
+    if (replacement) await savePings([replacement]); // saved first: a failed delete then only repeats the edit
+    await deletePing(row);
+    if (replacement) out.push(replacement);
+  }
+  return out;
+}
+
+// Quiet "🎉 50th competition" message when a member with results at this competition is at a milestone. The count is the
+// competitions in their WCA results plus this one (a competition the WCA has not published yet is not counted, so a milestone
+// can come one competition late). Looked up once per member and competition and remembered as "competition-count:<id>".
+async function postMilestones(feed, ctx, detail, trackedIds, resultsByRound, existing, nameOf) {
+  const cfg = feed.milestones === false ? null : typeof feed.milestones === 'object' && feed.milestones ? feed.milestones : {};
+  if (!cfg) return 0;
+  const list = new Set(cfg.list || MILESTONES);
+  const done = new Set(existing.filter((r) => String(r.result_id).startsWith('competition-count:')).map((r) => String(r.result_id).slice(18)));
+  const hasData = (r) => (r.attempts || []).some((a) => a && a.result !== 0) || (typeof r.best === 'number' && r.best !== 0);
+  const active = new Set();
+  for (const round of detail.rounds) {
+    for (const r of resultsByRound.get(round.id) || []) {
+      const id = r.person && r.person.wcaId ? r.person.wcaId.toUpperCase() : null;
+      if (id && trackedIds.has(id) && hasData(r)) active.add(id);
+    }
+  }
+  let posted = 0;
+  let compInfo = null;
+  for (const id of active) {
+    if (done.has(id)) continue;
+    const rows = await personResults(id);
+    if (!rows) continue; // not saved: tried again next run
+    const count = new Set(rows.map((r) => r && r.competition_id).filter((c) => c && c !== detail.wcaId)).size + 1;
+    const milestone = list.has(count);
+    await savePings([
+      { feed: feed.id, result_id: `competition-count:${id}`, type: 'single', value: count, wca_id: id, event_id: '333', round_id: null, competition_id: detail.id, tag: 'COUNT', posted: milestone },
+    ]);
+    if (!milestone) continue;
+    if (!compInfo) compInfo = { flag: competitionFlag(await getCompetitionCountry(detail.wcaId)) };
+    const embed = {
+      color: COLOR_RECORD,
+      title: `🎉 ${ordinal(count)} competition`,
+      description: `**${escapeMd(nameOf(id))}** is at their ${ordinal(count)} competition: ${[compInfo.flag, escapeMd(detail.name)].filter(Boolean).join(' ')}`,
+    };
+    if (detail.wcaId) embed.url = `https://www.worldcubeassociation.org/competitions/${detail.wcaId}`;
+    if (await deliver(ctx, { embeds: [embed], ping: false }, [])) posted++;
+    else console.error(`[${feed.id}] could not post the ${ordinal(count)} competition milestone of ${id}`);
+  }
+  return posted;
+}
+
 async function runGroupFeed(feed, ctx) {
   const maxAgeMs = (WINDOW_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
@@ -1608,6 +2032,7 @@ async function runGroupFeed(feed, ctx) {
   let silent = 0;
   let held = 0;
   let overviews = 0;
+  let milestones = 0;
   for (const comp of competitions) {
     const detail = await loadCompetition(String(comp.id));
     if (!detail) continue;
@@ -1620,17 +2045,30 @@ async function runGroupFeed(feed, ctx) {
     }
     console.log(`[${feed.id}] ${detail.name}: ${trackedIds.size} from the list, ${detail.rounds.length} rounds`);
 
-    const existing = await loadPingsSafe(feed.id, `&competition_id=eq.${detail.id}`);
-    const seen = new Set(existing.map((r) => keyOf(r.result_id, r.type, r.value)));
-    const best = new Map();
-    for (const r of existing) {
-      if (!r.wca_id) continue;
-      const k = `${r.wca_id}|${r.event_id}|${r.type}`;
-      if (!best.has(k) || r.value < best.get(k)) best.set(k, r.value);
-    }
+    let existing = await loadPingsSafe(feed.id, `&competition_id=eq.${detail.id}`);
 
     const fields = await loadSchemaFields();
     const resultsByRound = await loadRoundResults(detail.rounds, fields);
+    for (const roundId of resultsByRound.failed) {
+      const round = detail.rounds.find((r) => r.id === roundId);
+      await alertAdmin(
+        feed.id,
+        'round',
+        roundId,
+        `A round could not be read: ${detail.name}`,
+        `WCA Live would not return ${round ? `${shortEvent(round.eventId, round.eventName)} ${roundLabelOf(round)}` : `round ${roundId}`} (even in small parts), so PRs in it are not announced. ` +
+          `https://live.worldcubeassociation.org/competitions/${detail.id}/rounds/${roundId}`
+      );
+    }
+    await checkSilence(feed, detail, trackedIds, resultsByRound);
+    if (!OVERVIEWS_ONLY) existing = await applyCorrections(feed, ctx, detail, existing, resultsByRound);
+    const seen = new Set(existing.map((r) => keyOf(r.result_id, r.type, r.value)));
+    const best = new Map();
+    for (const r of existing) {
+      if (!r.wca_id || !(r.value > 0)) continue;
+      const k = `${r.wca_id}|${r.event_id}|${r.type}`;
+      if (!best.has(k) || r.value < best.get(k)) best.set(k, r.value);
+    }
     if (OVERVIEWS_ONLY) {
       const competitorNames = new Map(detail.competitors.filter((c) => c.wcaId).map((c) => [c.wcaId.toUpperCase(), c.name]));
       const nameHere = (id) => members.get(id) || competitorNames.get(id) || id;
@@ -1859,6 +2297,7 @@ async function runGroupFeed(feed, ctx) {
     }
     messages.sort((a, b) => a[0].at - b[0].at);
     let compInfo = null; // the competition's name and flag, looked up once and only if something is posted
+    const hadPosted = new Set(existing.filter((r) => r.posted && r.wca_id && !String(r.result_id).startsWith('competition-count:')).map((r) => r.wca_id));
     for (const chunk of messages) {
       if (posted >= maxPosts) {
         held++;
@@ -1868,20 +2307,29 @@ async function runGroupFeed(feed, ctx) {
       const wcaId = chunk[0].wcaId;
       const discordId = feed.discordIds && feed.discordIds[wcaId];
       const avatar = wantAvatars && official ? official.avatars.get(wcaId) || null : null;
+      // The PR streak goes on a member's first PR message of a competition.
+      if (feed.streaks !== false && !hadPosted.has(wcaId)) {
+        hadPosted.add(wcaId);
+        const streak = await prStreak(wcaId, detail.wcaId);
+        if (streak >= 2) chunk[0].streak = streak;
+      }
       const embeds = [];
       chunk.forEach((g, i) => embeds.push(...groupMessage(feed, compInfo, g, nameOf, avatar, { noAuthor: i > 0 }).embeds));
-      const ok = await deliver(ctx, { embeds }, discordId ? [String(discordId)] : []);
-      if (ok) {
+      const sent = await deliver(ctx, { embeds }, discordId ? [String(discordId)] : []);
+      if (sent) {
         posted++;
-        for (const g of chunk) await savePings(g.rows);
+        const messageId = typeof sent === 'string' ? sent : null;
+        for (const g of chunk) await savePings(messageId ? g.rows.map((r) => ({ ...r, message_id: messageId })) : g.rows);
       } else {
         console.error(`[${feed.id}] could not post for ${wcaId}; it will be retried next run`);
+        await alertAdmin(feed.id, 'discord', `${feed.id}:${Math.floor(Date.now() / 3600000)}`, `Discord did not accept a ${feed.id} message`, `A PR message for ${wcaId} at ${detail.name} could not be posted; it is retried every run. Check the ${feed.id} webhook.`);
       }
     }
+    milestones += await postMilestones(feed, ctx, detail, trackedIds, resultsByRound, existing, nameOf);
     overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields);
   }
   console.log(
-    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted} (+${overviews} round overviews), ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
+    `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted} (+${overviews} round overviews, ${milestones} milestones), ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
   );
 }
 
@@ -2025,6 +2473,13 @@ async function main() {
     throw new Error('DISCORD_WEBHOOKS is not valid JSON');
   }
   console.log(`Live bot${DRY_RUN ? ' (DRY RUN: nothing is sent or saved)' : ''}`);
+  if (webhooks.admin && !DRY_RUN && !DISCORD_WEBHOOK_RE.test(webhooks.admin)) {
+    console.error('[admin] the "admin" webhook is not a Discord webhook address: alerts only go to the log');
+  } else if (webhooks.admin || DRY_RUN) {
+    ADMIN = { feedId: 'admin', webhook: webhooks.admin || null, roleId: null };
+  } else {
+    console.log('No "admin" webhook in DISCORD_WEBHOOKS: watchdog alerts only go to the log');
+  }
 
   let failed = false;
   let feedsRun = 0;
@@ -2044,7 +2499,7 @@ async function main() {
         failed = true;
         continue;
       }
-      if (!/^https:\/\/(canary\.|ptb\.)?discord(app)?\.com\/api\/webhooks\//.test(webhook)) {
+      if (!DISCORD_WEBHOOK_RE.test(webhook)) {
         console.error(`[${feed.id}] the webhook is not a Discord webhook address: skipped`);
         failed = true;
         continue;
@@ -2091,6 +2546,7 @@ async function main() {
           } catch (e) {
             failed = true;
             console.error(`[${feed.id}] ${name} failed: ${e.message}`);
+            await alertAdmin(feed.id, 'run', `${name}:${hashOf(e.message)}:${Math.floor(Date.now() / 21600000)}`, `${feed.id}: ${name} failed`, e.message);
           }
         }
       } else if (feed.type === 'records') await runRecordsFeed(feed, ctx);
@@ -2098,6 +2554,15 @@ async function main() {
     } catch (e) {
       failed = true;
       console.error(`[${feed.id}] failed: ${e.message}`);
+      await alertAdmin(feed.id, 'run', `feed:${hashOf(e.message)}:${Math.floor(Date.now() / 21600000)}`, `${feed.id} failed`, e.message);
+    }
+  }
+  if (TEST_MESSAGE) {
+    if (!ADMIN) console.log('[admin] no admin webhook: no test alert sent');
+    else {
+      const ok = await deliver(ADMIN, { embeds: [{ color: COLOR_ALERT, title: '✅ Watchdog test', description: 'Problems with the live bot (a round that cannot be read, no results for hours, a failed run) will appear in this channel.' }], ping: false }, []);
+      console.log(`[admin] test alert ${DRY_RUN ? 'printed' : ok ? 'sent' : 'FAILED'}`);
+      if (!ok) failed = true;
     }
   }
   if (ONLY_FEED && !feedsRun) {
