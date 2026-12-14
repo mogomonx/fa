@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Same policy as the other pages: if home.html's tag differs, copy that one here. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.sh https://cdn.jsdelivr.net/npm/ 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self' https://xqneepovezwhsbiqggdv.supabase.co https://wca-parquet.fawcastats.workers.dev https://pub-968764766d9f40a8b51a059fe21a1a34.r2.dev https://cdn.jsdelivr.net https://www.worldcubeassociation.org; img-src 'self' data: https://*.worldcubeassociation.org; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live results</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="js/theme.js"></script>
+</head>
+<body>
+  <header class="live-header">
+    <a class="live-home" href="home.html">Home</a>
+    <h1 id="live-title">Live results</h1>
+    <div id="auth-slot"></div>
+  </header>
+  <main class="live-main">
+    <p id="live-status" class="live-note">Loading…</p>
+    <nav id="live-tabs" class="live-tabs">
+      <button type="button" class="csv-btn" data-tab="activity">Recent activity</button>
+      <button type="button" class="csv-btn" data-tab="kinch">Kinch</button>
+      <button type="button" class="csv-btn" data-tab="sor-single">Sum of Ranks (single)</button>
+      <button type="button" class="csv-btn" data-tab="sor-average">Sum of Ranks (average)</button>
+      <button type="button" class="csv-btn" data-tab="events">Event rankings</button>
+    </nav>
+    <div id="live-content"></div>
+  </main>
+  <script type="module" src="js/live-boot.js"></script>
+</body>
+</html>
