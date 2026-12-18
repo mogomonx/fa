@@ -22,8 +22,8 @@ const EVENTS = [
 
 const COMMANDS = [
   {
-    name: 'pb',
-    description: "A group member's personal bests and ranks in the group",
+    name: 'pr',
+    description: "A group member's personal records and ranks in the group",
     options: [{ type: 3, name: 'person', description: 'Group member', required: true, autocomplete: true }],
   },
   {
