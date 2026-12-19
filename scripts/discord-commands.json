@@ -1,0 +1,538 @@
+{
+  "_readme": "Edit the description texts here, then push: the Register Discord commands workflow runs by itself and /help shows the same text. Keep each description under 100 characters. group only decides the heading in /help (groupOrder is the order of the headings). choices names a list under shared.",
+  "groupOrder": [
+    "People",
+    "Rankings",
+    "Competitions",
+    "Activity",
+    "Account and help"
+  ],
+  "commands": [
+    {
+      "name": "pb",
+      "group": "People",
+      "description": "A member's personal bests and ranks in the group",
+      "options": [
+        {
+          "type": 3,
+          "name": "person",
+          "description": "Group member (default: you, after /link)",
+          "required": false,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "nemesis",
+      "group": "People",
+      "description": "Who beats a member in every single and average",
+      "options": [
+        {
+          "type": 3,
+          "name": "person",
+          "description": "Group member (default: you, after /link)",
+          "required": false,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "streak",
+      "group": "People",
+      "description": "PR streaks: competitions in a row with a PR",
+      "options": [
+        {
+          "type": 3,
+          "name": "person",
+          "description": "Show one member (default: everyone)",
+          "required": false,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "goal",
+      "group": "People",
+      "description": "What it takes to climb the rankings in an event",
+      "options": [
+        {
+          "type": 3,
+          "name": "event",
+          "description": "Event",
+          "required": true,
+          "choices": "events"
+        },
+        {
+          "type": 3,
+          "name": "type",
+          "description": "Single or average (default: average)",
+          "required": false,
+          "choices": "types"
+        },
+        {
+          "type": 3,
+          "name": "person",
+          "description": "Group member (default: you, after /link)",
+          "required": false,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "whatif",
+      "group": "People",
+      "description": "See the new Kinch and ranks if you got a result",
+      "options": [
+        {
+          "type": 3,
+          "name": "event",
+          "description": "Event",
+          "required": true,
+          "choices": "events"
+        },
+        {
+          "type": 3,
+          "name": "result",
+          "description": "e.g. 9.50, 1:02.33, FMC 24, Multi-Blind 5/6 39:09",
+          "required": true
+        },
+        {
+          "type": 3,
+          "name": "type",
+          "description": "Single or average (default: average)",
+          "required": false,
+          "choices": "types"
+        },
+        {
+          "type": 3,
+          "name": "person",
+          "description": "Group member (default: you, after /link)",
+          "required": false,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "wrapped",
+      "group": "People",
+      "description": "A member's year in cubing",
+      "options": [
+        {
+          "type": 3,
+          "name": "person",
+          "description": "Group member (default: you, after /link)",
+          "required": false,
+          "autocomplete": true
+        },
+        {
+          "type": 4,
+          "name": "year",
+          "description": "Year (default: this year)",
+          "required": false,
+          "min_value": 1982,
+          "max_value": 2100
+        }
+      ]
+    },
+    {
+      "name": "rank",
+      "group": "Rankings",
+      "description": "The group rankings: overall, or one event",
+      "options": [
+        {
+          "type": 3,
+          "name": "event",
+          "description": "Event",
+          "required": false,
+          "choices": "events"
+        },
+        {
+          "type": 3,
+          "name": "type",
+          "description": "Single or average (default: average)",
+          "required": false,
+          "choices": "types"
+        }
+      ]
+    },
+    {
+      "name": "compare",
+      "group": "Rankings",
+      "description": "Compare 2 to 5 members event by event",
+      "options": [
+        {
+          "type": 3,
+          "name": "person1",
+          "description": "First member",
+          "required": true,
+          "autocomplete": true
+        },
+        {
+          "type": 3,
+          "name": "person2",
+          "description": "Second member",
+          "required": true,
+          "autocomplete": true
+        },
+        {
+          "type": 3,
+          "name": "person3",
+          "description": "Third member",
+          "required": false,
+          "autocomplete": true
+        },
+        {
+          "type": 3,
+          "name": "person4",
+          "description": "Fourth member",
+          "required": false,
+          "autocomplete": true
+        },
+        {
+          "type": 3,
+          "name": "person5",
+          "description": "Fifth member",
+          "required": false,
+          "autocomplete": true
+        },
+        {
+          "type": 3,
+          "name": "type",
+          "description": "What to compare (default: average)",
+          "required": false,
+          "choices": "compareTypes"
+        }
+      ]
+    },
+    {
+      "name": "records",
+      "group": "Rankings",
+      "description": "The current group records"
+    },
+    {
+      "name": "rolling",
+      "group": "Rankings",
+      "description": "Best rolling averages in an event",
+      "options": [
+        {
+          "type": 3,
+          "name": "event",
+          "description": "Event",
+          "required": true,
+          "choices": "events"
+        },
+        {
+          "type": 3,
+          "name": "format",
+          "description": "Format (default: ao5)",
+          "required": false,
+          "choices": "formats"
+        }
+      ]
+    },
+    {
+      "name": "live",
+      "group": "Rankings",
+      "description": "Kinch ranking including results the WCA has not published yet"
+    },
+    {
+      "name": "subx",
+      "group": "Rankings",
+      "description": "Who has gone under a time, and who is next",
+      "options": [
+        {
+          "type": 3,
+          "name": "event",
+          "description": "Event",
+          "required": true,
+          "choices": "events"
+        },
+        {
+          "type": 3,
+          "name": "time",
+          "description": "e.g. 9.00, 1:00.00, FMC 25",
+          "required": true
+        },
+        {
+          "type": 3,
+          "name": "type",
+          "description": "Single or average (default: average)",
+          "required": false,
+          "choices": "types"
+        }
+      ]
+    },
+    {
+      "name": "nextcomp",
+      "group": "Competitions",
+      "description": "The next competitions with group members registered"
+    },
+    {
+      "name": "whosgoing",
+      "group": "Competitions",
+      "description": "Who is registered for an upcoming competition",
+      "options": [
+        {
+          "type": 3,
+          "name": "competition",
+          "description": "An upcoming competition",
+          "required": true,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "psych",
+      "group": "Competitions",
+      "description": "Psych sheet of the group for an upcoming competition",
+      "options": [
+        {
+          "type": 3,
+          "name": "competition",
+          "description": "An upcoming competition",
+          "required": true,
+          "autocomplete": true
+        },
+        {
+          "type": 3,
+          "name": "event",
+          "description": "Event",
+          "required": true,
+          "choices": "events"
+        },
+        {
+          "type": 3,
+          "name": "type",
+          "description": "Single or average (default: average)",
+          "required": false,
+          "choices": "types"
+        }
+      ]
+    },
+    {
+      "name": "countdown",
+      "group": "Competitions",
+      "description": "Days until the next competitions"
+    },
+    {
+      "name": "recent",
+      "group": "Activity",
+      "description": "PRs the live bot announced lately",
+      "options": [
+        {
+          "type": 4,
+          "name": "days",
+          "description": "How far back (default: 14 days)",
+          "required": false,
+          "choices": "days7_14_30"
+        }
+      ]
+    },
+    {
+      "name": "anniversaries",
+      "group": "Activity",
+      "description": "Anniversaries of members' first competitions in the next 30 days"
+    },
+    {
+      "name": "recap",
+      "group": "Activity",
+      "description": "Competitions, rounds, solves and PRs of everyone lately",
+      "options": [
+        {
+          "type": 4,
+          "name": "days",
+          "description": "How far back (default: 30 days)",
+          "required": false,
+          "choices": "days7_30_90_365"
+        }
+      ]
+    },
+    {
+      "name": "trivia",
+      "group": "Activity",
+      "description": "A random fact about the group"
+    },
+    {
+      "name": "link",
+      "group": "Account and help",
+      "description": "Connect your Discord account to your WCA ID",
+      "options": [
+        {
+          "type": 3,
+          "name": "person",
+          "description": "You",
+          "required": true,
+          "autocomplete": true
+        }
+      ]
+    },
+    {
+      "name": "unlink",
+      "group": "Account and help",
+      "description": "Remove the link between your Discord account and your WCA ID"
+    },
+    {
+      "name": "help",
+      "group": "Account and help",
+      "description": "List all the commands and what they do"
+    }
+  ],
+  "shared": {
+    "events": [
+      {
+        "name": "3x3x3 Cube",
+        "value": "333"
+      },
+      {
+        "name": "2x2x2 Cube",
+        "value": "222"
+      },
+      {
+        "name": "4x4x4 Cube",
+        "value": "444"
+      },
+      {
+        "name": "5x5x5 Cube",
+        "value": "555"
+      },
+      {
+        "name": "6x6x6 Cube",
+        "value": "666"
+      },
+      {
+        "name": "7x7x7 Cube",
+        "value": "777"
+      },
+      {
+        "name": "3x3x3 Blindfolded",
+        "value": "333bf"
+      },
+      {
+        "name": "3x3x3 Fewest Moves",
+        "value": "333fm"
+      },
+      {
+        "name": "3x3x3 One-Handed",
+        "value": "333oh"
+      },
+      {
+        "name": "Clock",
+        "value": "clock"
+      },
+      {
+        "name": "Megaminx",
+        "value": "minx"
+      },
+      {
+        "name": "Pyraminx",
+        "value": "pyram"
+      },
+      {
+        "name": "Skewb",
+        "value": "skewb"
+      },
+      {
+        "name": "Square-1",
+        "value": "sq1"
+      },
+      {
+        "name": "4x4x4 Blindfolded",
+        "value": "444bf"
+      },
+      {
+        "name": "5x5x5 Blindfolded",
+        "value": "555bf"
+      },
+      {
+        "name": "3x3x3 Multi-Blind",
+        "value": "333mbf"
+      },
+      {
+        "name": "Face-Turning Octahedron",
+        "value": "fto"
+      }
+    ],
+    "types": [
+      {
+        "name": "Single",
+        "value": "single"
+      },
+      {
+        "name": "Average",
+        "value": "average"
+      }
+    ],
+    "compareTypes": [
+      {
+        "name": "Single",
+        "value": "single"
+      },
+      {
+        "name": "Average",
+        "value": "average"
+      },
+      {
+        "name": "Kinch score",
+        "value": "kinch"
+      }
+    ],
+    "formats": [
+      {
+        "name": "mo3",
+        "value": "mo3"
+      },
+      {
+        "name": "ao5",
+        "value": "ao5"
+      },
+      {
+        "name": "ao12",
+        "value": "ao12"
+      },
+      {
+        "name": "ao25",
+        "value": "ao25"
+      },
+      {
+        "name": "ao50",
+        "value": "ao50"
+      },
+      {
+        "name": "ao100",
+        "value": "ao100"
+      }
+    ],
+    "days7_14_30": [
+      {
+        "name": "Last 7 days",
+        "value": 7
+      },
+      {
+        "name": "Last 14 days",
+        "value": 14
+      },
+      {
+        "name": "Last 30 days",
+        "value": 30
+      }
+    ],
+    "days7_30_90_365": [
+      {
+        "name": "Last 7 days",
+        "value": 7
+      },
+      {
+        "name": "Last 30 days",
+        "value": 30
+      },
+      {
+        "name": "Last 90 days",
+        "value": 90
+      },
+      {
+        "name": "Last 365 days",
+        "value": 365
+      }
+    ]
+  }
+}
