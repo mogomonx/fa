@@ -1,9 +1,14 @@
 name: Register Discord commands
 
-# Run by hand from the Actions tab (Run workflow) after the secrets DISCORD_APP_ID, DISCORD_GUILD_ID and DISCORD_BOT_TOKEN exist,
-# and again whenever scripts/register-discord-commands.js changes.
+# Runs by itself when scripts/discord-commands.json (the commands and their descriptions) or the script is pushed,
+# and by hand from the Actions tab (Run workflow). Needs the secrets DISCORD_APP_ID, DISCORD_GUILD_ID and DISCORD_BOT_TOKEN.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/discord-commands.json
+      - scripts/register-discord-commands.js
 
 permissions:
   contents: read
