@@ -22,9 +22,9 @@
  *   "recordLabel": "FaR"    how a group record is called (default: FaR for a short name, "<name> record" otherwise)
  *
  * Quiet messages (no ping) of a group feed:
- *   - round overviews:  when a round has finished, the group members ranked by place in the round, with a footer such as
- *                       "4 PRs · 1 NR · 5 advancing"
- *   - weekend overview: Monday morning, a header with the tally of PRs / NRs / FaRs / podiums, every member's results per
+ *   - round overviews:  when a round has finished, the group members ranked by place in the round (a result that is a member's
+ *                       2nd or 3rd best ever shows as PR2 / PR3), with a footer such as "4 PRs · 1 NR · 2 PR2s · 5 advancing"
+ *   - weekend overview: Monday morning (pings the role), a header with the tally of PRs / NRs / FaRs / podiums, every member's PRs and podiums per
  *                       competition (with a line for whoever got the most PRs there) and the next upcoming competitions
  *   - weekly movers:   in the weekend overview, who climbed or dropped most in Sum of Ranks (single, average) and Kinch compared
  *                       with the snapshot of the Monday before (table ranking_snapshots; "weeklyMovers": false in
@@ -1195,18 +1195,23 @@ async function checkSilence(feed, detail, trackedIds, resultsByRound) {
 // The footer is a tally such as "4 PRs · 1 NR · 5 advancing" (records counted from the tags shown in the lines).
 function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, nameOf) {
   const tags = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
-  const tagLabel = (tag) => (feed.labels && feed.labels[tag]) || tag;
+  const tagLabel = (tag) => (tag && (feed.labels && feed.labels[tag])) || tag;
   const tagText = (tag) => (tag && tags.has(tag) ? ` ${tagLabel(tag)}` : '');
+  // A result WCA Live did not tag but that is the person's 2nd or 3rd best ever in that event and type shows as "PR2" / "PR3"
+  // (res.levels comes from postRoundOverviews).
+  const levelOf = (tag, level) => (tag && tags.has(tag) ? 0 : level >= 2 && level <= 3 ? level : 0);
+  const levelText = (tag, level) => tagText(tag) || (levelOf(tag, level) ? ` PR${level}` : '');
+  const levelCounts = new Map();
   const avgName = MEAN_EVENTS.has(round.eventId) ? 'mo3' : 'ao5';
   const tagCounts = new Map();
   let advancingCount = 0;
   const lines = rows.map((res, i) => {
     const parts = [];
     if (round.eventId !== '333mbf' && typeof res.average === 'number' && res.average !== 0) {
-      parts.push(res.average > 0 ? `${formatValue(round.eventId, 'average', res.average)}${tagText(res.averageRecordTag)} ${avgName}` : `DNF ${avgName}`);
+      parts.push(res.average > 0 ? `${formatValue(round.eventId, 'average', res.average)}${levelText(res.averageRecordTag, res.levels && res.levels.average)} ${avgName}` : `DNF ${avgName}`);
     }
     if (typeof res.best === 'number' && res.best !== 0) {
-      parts.push(res.best > 0 ? `${formatValue(round.eventId, 'single', res.best)}${tagText(res.singleRecordTag)} single` : 'DNF single');
+      parts.push(res.best > 0 ? `${formatValue(round.eventId, 'single', res.best)}${levelText(res.singleRecordTag, res.levels && res.levels.single)} single` : 'DNF single');
     }
     parts.push(`${ordinal(res.ranking)} in round`);
     const medal = isFinal && res.ranking <= 3 && res.best > 0 ? MEDALS[res.ranking - 1] : '';
@@ -1214,6 +1219,10 @@ function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, name
     if (advancing) advancingCount++;
     for (const t of [res.singleRecordTag, res.averageRecordTag]) {
       if (t && tags.has(t)) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+    }
+    for (const [t, level] of [[res.singleRecordTag, res.levels && res.levels.single], [res.averageRecordTag, res.levels && res.levels.average]]) {
+      const l = levelOf(t, level);
+      if (l) levelCounts.set(l, (levelCounts.get(l) || 0) + 1);
     }
     const text = `${i + 1}. ${medal ? `${medal} ` : ''}${escapeMd(nameOf(res.person.wcaId.toUpperCase()))} - ${parts.join(', ')}`;
     return medal || advancing ? `**${text}**` : text;
@@ -1237,6 +1246,7 @@ function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, name
   for (const t of ['PR', 'NR', 'CR', 'WR']) {
     if (tagCounts.get(t)) footer.push(plural(tagCounts.get(t), tagLabel(t)));
   }
+  for (const l of [2, 3]) if (levelCounts.get(l)) footer.push(plural(levelCounts.get(l), `PR${l}`));
   if (advancingCount) footer.push(`${advancingCount} advancing`);
   if (footer.length) embed.footer = { text: footer.join(' · ') };
   return { embeds: [embed], ping: false };
@@ -1244,7 +1254,7 @@ function roundOverviewMessage(feed, comp, round, isFinal, multiRound, rows, name
 
 // Called once per competition after the PR messages. Posts at most once per round (remembered in live_pings as a row
 // with result_id "round-overview:<round id>" and no person, which the PR logic ignores).
-async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields) {
+async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields, levelFor) {
   const minMembers = feed.overviewMinMembers || 4;
   if (feed.roundOverviews === false || trackedIds.size < minMembers) return 0;
   if (!fields.result.has('ranking')) {
@@ -1297,6 +1307,15 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
     }
     // Saved before posting: if saving fails nothing is posted, so a broken table can never cause a message every 15 minutes.
     await savePings([row]);
+    if (levelFor) {
+      for (const r of rows) {
+        try {
+          r.levels = await levelFor(r.person.wcaId.toUpperCase(), round, r);
+        } catch (e) {
+          console.warn(`[${feed.id}] could not work out PR2 / PR3 for ${r.person.wcaId} (${e.message})`);
+        }
+      }
+    }
     const multiRound = sameEvent.length > 1;
     const ok = await deliver(ctx, roundOverviewMessage(feed, { id: detail.id, name: detail.name }, round, isFinal, multiRound, rows, nameOf), []);
     if (ok) posted++;
@@ -1306,12 +1325,13 @@ async function postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound,
 }
 
 // ---------------------------------------------------------------------------
-// Weekend overview: Monday morning (default 8am Brisbane time = AEST), one quiet set of messages: a header with the tally
-// of PRs / NRs / FaRs / podiums, then for each competition of the weekend (Friday to Sunday) every group member with
-// their PRs, PR2s and PR3s (a result that is their best, second best or third best ever in that event and type; judged
-// against their WCA history), a line for whoever got the most PRs, then the next upcoming competitions with who is going.
+// Weekend overview: Monday morning (default 8am Brisbane time = AEST), a set of messages (the first pings the feed's role): a
+// header with the tally of PRs / NRs / FaRs / podiums, then for each competition of the weekend (Friday to Sunday) every group
+// member with their PRs (a result that is their best ever in that event and type, judged against their WCA history) and
+// podiums; PR2 and PR3 are only mentioned in the round overviews. A line for whoever got the most PRs, then the weekly movers
+// and the next upcoming competitions with who is going.
 // Settings (all optional) in the feed: "weekendOverview": { "enabled": true, "timezone": "Australia/Brisbane", "hour": 8,
-// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5, "mostPrsMin": 3,
+// "windowHours": 12, "upcomingUrl": "<address of the list's upcoming.json>", "upcomingCount": 5, "mostPrsMin": 3, "ping": true,
 // "podiumLines": true }, or false to switch it off. mostPrsMin = the fewest PRs that earn the "Most PRs" line at a competition
 // (default 3); podiumLines = list podium places under the PRs (default true).
 // Remembered in live_pings as "weekend-overview:<Friday's date>", so it posts once per weekend.
@@ -1429,7 +1449,7 @@ async function prStreak(wcaId, currentCompetition) {
   return n + 1;
 }
 
-// The weekend results that are among a person's three best ever in an event and type: level 1 = PR, 2 = PR2, 3 = PR3.
+// The weekend results that are a person's best ever in an event and type (level 1 = PR; levels 2 and 3 are worked out but not listed).
 // The level is 1 + the number of strictly better results (before the weekend and at it), so a tie shares a level.
 // events: Map(eventId -> { singles: Map(value -> tag), averages: Map(value -> tag) }). Without a readable history only the
 // results WCA Live tagged are used (the best one per event and type, as level 1).
@@ -1445,7 +1465,7 @@ function weekendItems(events, history) {
         const own = (history[eventId] && history[eventId][type]) || [];
         for (const value of values) {
           const level = 1 + own.filter((x) => x < value).length + values.filter((x) => x < value).length;
-          if (level <= 3) items.push({ eventId, type, level, value, tag: map.get(value) || null });
+          if (level <= 1) items.push({ eventId, type, level, value, tag: map.get(value) || null }); // PRs only: PR2 and PR3 are left to the round overviews
         }
       } else {
         const value = values.find((v) => map.get(v));
@@ -1860,8 +1880,12 @@ async function runWeekendOverview(feed, ctx, force) {
 
   await savePings([row]); // saved before posting, so a broken table can never cause a message every 15 minutes
   let sent = 0;
+  let first = true;
   for (const message of packMessages(embeds)) {
-    if (await deliver(ctx, { embeds: message, ping: false }, [])) sent++;
+    // The first message pings the feed's role (set "ping": false in weekendOverview to keep it quiet); the rest never do.
+    const loud = first && cfg.ping !== false;
+    first = false;
+    if (await deliver(ctx, loud ? { embeds: message } : { embeds: message, ping: false }, [])) sent++;
     else console.error(`[${feed.id}] a weekend overview message could not be posted`);
   }
   console.log(`[${feed.id}] weekend overview: ${DRY_RUN ? 'would post' : 'posted'} ${sent} message(s)`);
@@ -2104,6 +2128,18 @@ async function postMilestones(feed, ctx, detail, trackedIds, resultsByRound, exi
   return posted;
 }
 
+// Discord accounts members connected with /link (table discord_links): WCA ID -> Discord user id. The live bot pings them for
+// their PRs, together with "discordIds" in live-feeds.json (which wins). Never stops a run: without the table nobody extra is pinged.
+async function loadDiscordLinks() {
+  try {
+    const rows = await sb('GET', '/rest/v1/discord_links?select=discord_id,wca_id&limit=1000');
+    return new Map((rows || []).map((r) => [String(r.wca_id).toUpperCase(), String(r.discord_id)]));
+  } catch (e) {
+    console.warn(`could not read discord_links (${e.message}); only "discordIds" from live-feeds.json are pinged`);
+    return new Map();
+  }
+}
+
 async function runGroupFeed(feed, ctx) {
   const maxAgeMs = (WINDOW_OVERRIDE || feed.maxAgeMinutes || DEFAULT_MAX_AGE_MINUTES) * 60000;
   const maxPosts = MAX_POSTS_OVERRIDE || feed.maxPostsPerRun || DEFAULT_MAX_POSTS;
@@ -2148,6 +2184,39 @@ async function runGroupFeed(feed, ctx) {
 
     const fields = await loadSchemaFields();
     const resultsByRound = await loadRoundResults(detail.rounds, fields);
+    // PR2 / PR3 for the round overviews: how a result ranks among the person's results before this competition (WCA history,
+    // plus what the bot announced elsewhere lately) and their earlier rounds of the event here. Looked up only when an overview posts.
+    const histories = new Map();
+    const getHistory = async (id) => {
+      if (!histories.has(id)) {
+        const h = await loadHistory(id, new Set(detail.wcaId ? [detail.wcaId] : []));
+        if (h) for (const r of await getSaved()) if (r.wca_id === id && String(r.competition_id) !== detail.id && (r.type === 'single' || r.type === 'average')) addHistory(h, r.event_id, r.type, r.value);
+        histories.set(id, h);
+      }
+      return histories.get(id);
+    };
+    const levelFor = async (wcaId, round, res) => {
+      const h = await getHistory(wcaId);
+      if (!h) return {};
+      const out = {};
+      for (const type of ['single', 'average']) {
+        const value = type === 'single' ? res.best : res.average;
+        if (!(value > 0) || (type === 'average' && round.eventId === '333mbf')) continue;
+        const own = (h[round.eventId] && h[round.eventId][type]) || [];
+        const earlier = [];
+        for (const rd of detail.rounds) {
+          if (rd.eventId !== round.eventId || (rd.number || 0) >= (round.number || 0)) continue;
+          for (const x of resultsByRound.get(rd.id) || []) {
+            if (!x.person || !x.person.wcaId || x.person.wcaId.toUpperCase() !== wcaId) continue;
+            const v = type === 'single' ? x.best : x.average;
+            if (v > 0) earlier.push(v);
+          }
+        }
+        const level = 1 + own.filter((v) => v < value).length + earlier.filter((v) => v < value).length;
+        if (level <= 3) out[type] = level;
+      }
+      return out;
+    };
     for (const roundId of resultsByRound.failed) {
       const round = detail.rounds.find((r) => r.id === roundId);
       await alertAdmin(
@@ -2171,7 +2240,7 @@ async function runGroupFeed(feed, ctx) {
     if (OVERVIEWS_ONLY) {
       const competitorNames = new Map(detail.competitors.filter((c) => c.wcaId).map((c) => [c.wcaId.toUpperCase(), c.name]));
       const nameHere = (id) => members.get(id) || competitorNames.get(id) || id;
-      overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameHere, fields);
+      overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameHere, fields, levelFor);
       continue;
     }
     const silentRows = [];
@@ -2400,6 +2469,7 @@ async function runGroupFeed(feed, ctx) {
     }
     messages.sort((a, b) => a[0].at - b[0].at);
     let compInfo = null; // the competition's name and flag, looked up once and only if something is posted
+    let links = null; // /link accounts, read once and only if something is posted
     const hadPosted = new Set(existing.filter((r) => r.posted && r.wca_id && !String(r.result_id).startsWith('competition-count:')).map((r) => r.wca_id));
     for (const chunk of messages) {
       if (posted >= maxPosts) {
@@ -2408,7 +2478,7 @@ async function runGroupFeed(feed, ctx) {
       }
       if (!compInfo) compInfo = { id: detail.id, name: detail.name, flag: competitionFlag(await getCompetitionCountry(detail.wcaId)) };
       const wcaId = chunk[0].wcaId;
-      const discordId = feed.discordIds && feed.discordIds[wcaId];
+      const discordId = (feed.discordIds && feed.discordIds[wcaId]) || (links || (links = await loadDiscordLinks())).get(wcaId);
       const avatar = wantAvatars && official ? official.avatars.get(wcaId) || null : null;
       // The PR streak goes on a member's first PR message of a competition.
       if (feed.streaks !== false && !hadPosted.has(wcaId)) {
@@ -2429,7 +2499,7 @@ async function runGroupFeed(feed, ctx) {
       }
     }
     milestones += await postMilestones(feed, ctx, detail, trackedIds, resultsByRound, existing, nameOf);
-    overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields);
+    overviews += await postRoundOverviews(feed, ctx, detail, trackedIds, resultsByRound, seen, nameOf, fields, levelFor);
   }
   console.log(
     `[${feed.id}] ${DRY_RUN ? 'would post' : 'posted'} ${posted} (+${overviews} round overviews, ${milestones} milestones), ${DRY_RUN ? 'would save' : 'saved'} ${silent} silently, held back ${held}`
