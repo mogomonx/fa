@@ -386,28 +386,14 @@
         </div>
       </div>
 
-      <div id="subtab-whatif" class="subtab-panel" data-title="Kinch What-If" data-desc="see what results would move you up in Kinch, or try a result and see what it changes.">
+      <div id="subtab-whatif" class="subtab-panel" data-title="Kinch What-If" data-desc="see what results you need to move up in Kinch.">
         <div class="panel-controls">
           <select id="whatif-person-select"></select>
-        </div>
-        <div class="panel-controls">
-          <label>move up <input type="number" class="number-input" id="target-places" min="1" value="1"> places</label>
-          <label>by improving <select id="target-count"></select> events</label>
+          <select id="target-places" aria-label="Places to move up"></select>
+          <select id="target-count" aria-label="Events to improve"></select>
         </div>
         <p class="board-note" id="target-note"></p>
         <div id="target-table"></div>
-
-        <p class="board-note">or try a result:</p>
-        <div class="panel-controls">
-          <div class="event-picker" id="whatif-event-select"></div>
-          <div class="toggle" id="whatif-type-toggle">
-            <button class="toggle-btn active" data-type="single">Single</button>
-            <button class="toggle-btn" data-type="average">Average</button>
-          </div>
-          <input type="text" class="number-input whatif-input" id="whatif-input" placeholder="e.g. 9.50" autocomplete="off">
-        </div>
-        <p class="board-note" id="whatif-note"></p>
-        <div id="whatif-table"></div>
       </div>
     </section>
 
