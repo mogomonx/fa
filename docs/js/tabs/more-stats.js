@@ -6,7 +6,7 @@
 // which time travel already swaps.
 //
 // The pure helpers (validForPodium, buildPodiumMap, clubsFor, buildAttendance,
-// parseWhatIfResult, computeWhatIf, findKinchTargets) are exported so they can be tested on their own.
+// parseWhatIfResult, findKinchTargets) are exported so they can be tested on their own.
 
 import { store, state } from '../store.js';
 import { formatDate, formatResultLike, roundLabelFallback } from '../format.js';
@@ -147,6 +147,12 @@ export function renderPodiums() {
   ]);
   addPositionColumn('podium-table');
 }
+
+const placeholderFor = (eventId, isAverage) => {
+  if (eventId === '333mbf') return 'e.g. 5/6 39:09';
+  if (eventId === '333fm') return isAverage ? 'e.g. 26.33' : 'e.g. 24';
+  return 'e.g. 9.50 or 1:02.33';
+};
 
 // ---------- Sub-X Clubs ----------
 
@@ -502,30 +508,7 @@ export function parseWhatIfResult(text, eventId, isAverage) {
   return cs > 0 ? { value: cs } : { error: 'That is not possible.' };
 }
 
-const placeholderFor = (eventId, isAverage) => {
-  if (eventId === '333mbf') return 'e.g. 5/6 39:09';
-  if (eventId === '333fm') return isAverage ? 'e.g. 26.33' : 'e.g. 24';
-  return 'e.g. 9.50 or 1:02.33';
-};
-
-// First position of an equal value in a sorted list (so ties share a rank).
-function posIn(list, id, key) {
-  const i = list.findIndex((r) => r.wcaId === id);
-  if (i < 0) return null;
-  let j = i;
-  while (j > 0 && list[j - 1][key] === list[i][key]) j -= 1;
-  return { pos: j + 1, row: list[i] };
-}
-
-function changeCell(diff, goodWhenPositive, digits, unit) {
-  const d = Math.round(diff * 10 ** digits) / 10 ** digits;
-  if (!d) return '—';
-  const good = goodWhenPositive ? d > 0 : d < 0;
-  const sign = d > 0 ? '+' : '\u2212';
-  const n = Math.abs(d).toFixed(digits);
-  const suffix = unit ? ` ${unit}${Math.abs(d) === 1 ? '' : 's'}` : '';
-  return `<span class="${good ? 'whatif-up' : 'whatif-down'}">${sign}${n}${suffix}</span>`;
-}
+// ---------- Kinch What-If ----------
 
 // Rebuilds the people list from the current rankings in the shape computeRankings
 // wants, and ranks everyone once as the baseline. Cached until the rankings change
@@ -558,57 +541,6 @@ function baseData(core) {
   return data;
 }
 
-// What would change if this person's `type` result in this event became `value`
-// (it replaces their current result, better or not)?
-export function computeWhatIf(core, base, wcaId, eventId, type, value) {
-  const idx = base.people.findIndex((p) => p.wcaId === wcaId);
-  const eventDef = base.events.find((e) => e.id === eventId);
-  if (idx < 0 || !eventDef) return null;
-  const cur = base.people[idx];
-  const people = base.people.slice();
-  people[idx] = {
-    ...cur,
-    events: { ...cur.events, [eventId]: { ...(cur.events[eventId] || { single: null, average: null }), [type]: value } },
-  };
-  const before = base.baseline;
-  const after = core.computeRankings(people, base.events);
-
-  const kb = posIn(before.kinch.overall, wcaId, 'score');
-  const ka = posIn(after.kinch.overall, wcaId, 'score');
-  const sb = posIn(before.sumOfRanks[type], wcaId, 'total');
-  const sa = posIn(after.sumOfRanks[type], wcaId, 'total');
-  if (!kb || !ka || !sb || !sa) return null;
-  const eb = before.events.find((e) => e.id === eventId)?.[type]?.find((r) => r.wcaId === wcaId) || null;
-  const ea = after.events.find((e) => e.id === eventId)?.[type]?.find((r) => r.wcaId === wcaId) || null;
-  const cb = kb.row.components[eventId]?.score ?? 0;
-  const ca = ka.row.components[eventId]?.score ?? 0;
-
-  const rows = [
-    { label: 'Kinch score', now: kb.row.score.toFixed(2), then: ka.row.score.toFixed(2), change: changeCell(ka.row.score - kb.row.score, true, 2) },
-    { label: 'Kinch rank', now: `#${kb.pos}`, then: `#${ka.pos}`, change: changeCell(kb.pos - ka.pos, true, 0, 'place') },
-    { label: `${eventDef.name} Kinch score`, now: cb.toFixed(2), then: ca.toFixed(2), change: changeCell(ca - cb, true, 2) },
-    {
-      label: `${eventDef.name} ${type} rank`,
-      now: eb ? `#${eb.rank}` : '—',
-      then: ea ? `#${ea.rank}` : '—',
-      change: eb && ea ? changeCell(eb.rank - ea.rank, true, 0, 'place') : ea ? '<span class="whatif-up">new</span>' : '—',
-    },
-    { label: `Sum of Ranks (${type})`, now: String(sb.row.total), then: String(sa.row.total), change: changeCell(sa.row.total - sb.row.total, false, 0) },
-    { label: `Sum of Ranks (${type}) rank`, now: `#${sb.pos}`, then: `#${sa.pos}`, change: changeCell(sb.pos - sa.pos, true, 0, 'place') },
-  ];
-
-  const currentValue = cur.events[eventId]?.[type];
-  const isAvg = type === 'average';
-  return {
-    rows,
-    eventName: eventDef.name,
-    currentDisplay: typeof currentValue === 'number' && currentValue > 0 ? core.formatResult(currentValue, eventDef, isAvg) : null,
-    newDisplay: core.formatResult(value, eventDef, isAvg),
-    worse: typeof currentValue === 'number' && currentValue > 0 && value > currentValue,
-  };
-}
-
-// ---------- Kinch target finder ----------
 
 // Multi-Blind is searched as "points + share of the hour left", in 1/3600 steps.
 const mbldValue = (units) => {
@@ -692,7 +624,10 @@ export function findKinchTargets(core, base, wcaId, places, count) {
       const best = Math.min(...people.map((p) => p.events[ev.id]?.[type]).filter((v) => v > 0));
       let need = null;
       let cut = null;
-      if (value && ev.id === '333mbf') {
+      const unclaimed = !people.some((p) => p.events[ev.id]?.[type] > 0);
+      if (value && unclaimed) {
+        need = 'any result';
+      } else if (value && ev.id === '333mbf') {
         const m = Math.floor(value.seconds / 60);
         const s = String(value.seconds % 60).padStart(2, '0');
         need = `${value.points} points in ${m}:${s} or faster`;
@@ -706,7 +641,7 @@ export function findKinchTargets(core, base, wcaId, places, count) {
         current: current ? core.formatResult(current, ev, type === 'average') : null,
         need,
         cut,
-        newBest: !!value && value.value < best,
+        newBest: !!value && !unclaimed && value.value < best,
       });
     }
   });
@@ -716,29 +651,73 @@ export function findKinchTargets(core, base, wcaId, places, count) {
   return { rankNow, targetRank, targetScore, scoreNow: shown[me], rows };
 }
 
-let targetToken = 0;
-
-function fillTargetCounts() {
-  const sel = byId('target-count');
-  const n = store.rankings?.events?.length || 0;
-  if (!sel || sel.options.length === n) return;
-  sel.innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i + 1}">${i + 1 === n ? `all ${n}` : i + 1}</option>`).join('');
+// Rebuilds a dropdown's choices, keeping the current one if it still exists.
+function setOptions(select, options) {
+  const key = JSON.stringify(options);
+  if (select.dataset.key === key) return;
+  const previous = select.value;
+  select.innerHTML = options.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+  if (options.some(([value]) => String(value) === previous)) select.value = previous;
+  select.dataset.key = key;
 }
 
-async function drawKinchTarget() {
+// How many places can be chosen: every step up to 20, then bigger jumps, then first place.
+function placeOptions(rank) {
+  const max = rank - 1;
+  const steps = Array.from({ length: 20 }, (_, i) => i + 1).concat([25, 30, 40, 50, 75, 100, 150, 200, 300, 500, 1000, 2000, 5000]);
+  const options = steps.filter((n) => n < max).map((n) => [n, `up ${n} place${n === 1 ? '' : 's'}`]);
+  if (max >= 1) options.push([max, `up to #1 (${max} place${max === 1 ? '' : 's'})`]);
+  return options;
+}
+
+let targetToken = 0;
+let whatIfWired = false;
+
+function wireWhatIf() {
+  if (whatIfWired) return;
+  whatIfWired = true;
+  ['whatif-person-select', 'target-places', 'target-count'].forEach((id) => byId(id)?.addEventListener('change', () => drawWhatIf()));
+}
+
+// The group's entry: fills the person list, then draws.
+export function renderWhatIf() {
+  const sel = byId('whatif-person-select');
+  if (!sel) return;
+  wireWhatIf();
+  mountPersonPicker(sel, { getPeople: () => store.rankings?.kinch?.overall || [], defaultToMe: true });
+  drawWhatIf();
+}
+
+async function drawWhatIf() {
   const my = ++targetToken;
   const table = byId('target-table');
   const note = byId('target-note');
-  const wcaId = byId('whatif-person-select')?.value;
-  if (!table || !note) return;
-  fillTargetCounts();
+  const placesSelect = byId('target-places');
+  const countSelect = byId('target-count');
+  if (!table || !note || !placesSelect || !countSelect) return;
   table.innerHTML = '';
-  const places = Math.floor(Number(byId('target-places').value));
-  const count = Number(byId('target-count').value) || 1;
-  if (!wcaId || !(places >= 1)) {
-    note.textContent = 'Pick a person and how many places to move up.';
+
+  const n = store.rankings?.events?.length || 0;
+  setOptions(countSelect, Array.from({ length: n }, (_, i) => [i + 1, i + 1 === n ? `improving all ${n} events` : `improving ${i + 1} event${i ? 's' : ''}`]));
+
+  const overall = store.rankings?.kinch?.overall || [];
+  const wcaId = byId('whatif-person-select')?.value;
+  const mine = overall.find((r) => r.wcaId === wcaId);
+  if (!mine) {
+    note.textContent = 'Pick a person.';
     return;
   }
+  const rank = 1 + overall.filter((r) => r.score > mine.score).length;
+  setOptions(placesSelect, placeOptions(rank));
+  placesSelect.style.display = rank === 1 ? 'none' : '';
+  countSelect.style.display = rank === 1 ? 'none' : '';
+  if (rank === 1) {
+    note.textContent = `${nameOf(wcaId, mine.name)} is already ranked #1 in Kinch.`;
+    return;
+  }
+
+  const places = Number(placesSelect.value) || 1;
+  const count = Number(countSelect.value) || 1;
   note.textContent = 'Working it out…';
   let out;
   try {
@@ -748,7 +727,7 @@ async function drawKinchTarget() {
     if (my !== targetToken) return;
     out = findKinchTargets(core, baseData(core), wcaId, places, count);
   } catch (e) {
-    console.error('Kinch target failed:', e);
+    console.error('Kinch what-if failed:', e);
     note.textContent = 'Could not work that out.';
     return;
   }
@@ -756,125 +735,13 @@ async function drawKinchTarget() {
     note.textContent = 'That person is not in the current rankings.';
     return;
   }
-  if (out.rankNow === 1) {
-    note.textContent = `${nameOf(wcaId, '')} is already ranked #1 in Kinch.`;
-    return;
-  }
   note.textContent =
-    `${nameOf(wcaId, '')} is #${out.rankNow} (${out.scoreNow.toFixed(2)}). For #${out.targetRank} (${out.targetScore.toFixed(2)}), ` +
-    (count === 1 ? 'hit any ONE of these:' : `hit any ${count} of these, each in a different event:`);
+    `${nameOf(wcaId, mine.name)} is #${out.rankNow} with ${out.scoreNow.toFixed(2)}. To reach #${out.targetRank} (${out.targetScore.toFixed(2)}), ` +
+    (count === 1 ? 'get any one of these results.' : `get any ${count} of these results, each in a different event.`);
   renderTable(table, out.rows, [
     { key: 'event', label: 'Event', value: (r) => esc(`${r.eventName} ${r.type}`) },
     { key: 'current', label: 'Now', value: (r) => esc(r.current ?? '—') },
     { key: 'need', label: 'You need', value: (r) => (r.need ? esc(r.need) + (r.newBest ? ' (new group best)' : '') : 'not enough') },
     { key: 'cut', label: 'Faster by', value: (r) => (r.cut === null ? '—' : `${r.cut.toFixed(1)}%`) },
-  ]);
-}
-
-let whatIfToken = 0;
-let whatIfWired = false;
-
-function wireWhatIf() {
-  if (whatIfWired) return;
-  whatIfWired = true;
-  byId('whatif-person-select')?.addEventListener('change', () => drawWhatIf());
-  byId('whatif-person-select')?.addEventListener('change', () => drawKinchTarget());
-  byId('target-count')?.addEventListener('change', () => drawKinchTarget());
-  let targetTimer = null;
-  byId('target-places')?.addEventListener('input', () => {
-    clearTimeout(targetTimer);
-    targetTimer = setTimeout(() => drawKinchTarget(), 300);
-  });
-  const input = byId('whatif-input');
-  let timer = null;
-  input?.addEventListener('input', () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => drawWhatIf(), 250);
-  });
-}
-
-function populateWhatIfPeople() {
-  const sel = byId('whatif-person-select');
-  if (!sel) return;
-  mountPersonPicker(sel, { getPeople: () => store.rankings?.kinch?.overall || [], defaultToMe: true });
-}
-
-// The group's entry: fills the person list, then draws.
-export function renderWhatIf() {
-  wireWhatIf();
-  populateWhatIfPeople();
-  drawKinchTarget();
-  drawWhatIf();
-}
-
-// Redraws the answer only (the person list is left alone).
-export async function drawWhatIf() {
-  const my = ++whatIfToken;
-  const table = byId('whatif-table');
-  const note = byId('whatif-note');
-  const input = byId('whatif-input');
-  const sel = byId('whatif-person-select');
-  if (!table || !note || !input || !sel) return;
-
-  const events = store.rankings?.events || [];
-  const eventId = state.whatifEventId || events[0]?.id;
-  const ev = events.find((e) => e.id === eventId);
-  const wcaId = sel.value;
-  if (!ev || !wcaId) {
-    table.innerHTML = '';
-    note.textContent = 'Pick a person and an event.';
-    return;
-  }
-
-  const singleOnly = ev.hasAverage === false;
-  const type = singleOnly ? 'single' : state.whatifType || 'single';
-  input.placeholder = placeholderFor(ev.id, type === 'average');
-
-  const parsed = parseWhatIfResult(input.value, ev.id, type === 'average');
-  if (parsed.empty) {
-    table.innerHTML = '';
-    note.textContent = `Type a ${type} result for ${ev.name} to see what it would change.${singleOnly ? ' (Multi-Blind only has a single.)' : ''}`;
-    return;
-  }
-  if (parsed.error) {
-    table.innerHTML = '';
-    note.textContent = parsed.error;
-    return;
-  }
-
-  let core;
-  try {
-    core = await import('../rankings-core.js');
-  } catch (e) {
-    table.innerHTML = '';
-    note.textContent = 'Could not load the calculator.';
-    return;
-  }
-  if (my !== whatIfToken) return;
-
-  let out;
-  try {
-    out = computeWhatIf(core, baseData(core), wcaId, ev.id, type, parsed.value);
-  } catch (e) {
-    console.error('Kinch what-if failed:', e);
-    table.innerHTML = '';
-    note.textContent = 'Could not work that out.';
-    return;
-  }
-  if (!out) {
-    table.innerHTML = '';
-    note.textContent = 'That person or event is not in the current rankings.';
-    return;
-  }
-
-  const who = nameOf(wcaId, '');
-  note.textContent =
-    `${who}'s current ${type} in ${out.eventName}: ${out.currentDisplay ?? 'no result yet'}. Below: what happens with ${out.newDisplay} instead.` +
-    (out.worse ? ' (That is slower than the current result, so it replaces a better one.)' : '');
-  renderTable(table, out.rows, [
-    { key: 'label', label: '', value: (r) => esc(r.label) },
-    { key: 'now', label: 'Now', value: (r) => esc(r.now) },
-    { key: 'then', label: 'With this result', value: (r) => esc(r.then) },
-    { key: 'change', label: 'Change', value: (r) => r.change },
   ]);
 }
