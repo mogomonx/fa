@@ -185,6 +185,28 @@ function mbldScore(bestRawScore, personValue) {
   return (raw / bestRawScore) * 100;
 }
 
+// Each person's unrounded Kinch score in one event (0 with no result), in people order.
+// Used by the Kinch target finder so its sums match the leaderboard exactly.
+export function kinchEventScores(people, event) {
+  const data = { [event.id]: { single: rankEvent(people, event, 'single'), average: rankEvent(people, event, 'average') } };
+  const mbldBest = event.id === '333mbf' ? computeMbldBestRawScore(people) : null;
+  return people.map((p) => {
+    const r = p.events[event.id];
+    if (event.id === '333mbf') return mbldScore(mbldBest, r?.single) ?? 0;
+    const single = eventTypeScore(data, event.id, 'single', r?.single);
+    if (KINCH_SINGLE_ONLY_EVENTS.has(event.id)) return single ?? 0;
+    const average = eventTypeScore(data, event.id, 'average', r?.average);
+    if (KINCH_BEST_OF_EVENTS.has(event.id)) return Math.max(single ?? 0, average ?? 0);
+    return average ?? 0;
+  });
+}
+
+// Which result types can raise someone's Kinch score in an event.
+export function kinchTypes(eventId) {
+  if (KINCH_SINGLE_ONLY_EVENTS.has(eventId)) return ['single'];
+  return KINCH_BEST_OF_EVENTS.has(eventId) ? ['single', 'average'] : ['average'];
+}
+
 function buildKinch(people, events, eventRankData) {
   const mbldBestRawScore = computeMbldBestRawScore(people);
 
