@@ -6,7 +6,7 @@
 // which time travel already swaps.
 //
 // The pure helpers (validForPodium, buildPodiumMap, clubsFor, buildAttendance,
-// parseWhatIfResult, computeWhatIf) are exported so they can be tested on their own.
+// parseWhatIfResult, computeWhatIf, findKinchTargets) are exported so they can be tested on their own.
 
 import { store, state } from '../store.js';
 import { formatDate, formatResultLike, roundLabelFallback } from '../format.js';
@@ -608,6 +608,169 @@ export function computeWhatIf(core, base, wcaId, eventId, type, value) {
   };
 }
 
+// ---------- Kinch target finder ----------
+
+// Multi-Blind is searched as "points + share of the hour left", in 1/3600 steps.
+const mbldValue = (units) => {
+  const points = Math.floor((units - 1) / 3600);
+  const seconds = 3600 - (units - points * 3600);
+  return { points, seconds, value: (99 - points) * 10000000 + seconds * 100 };
+};
+
+// What results would move this person up `places` in Kinch, improving `count` events?
+// With one event the whole leaderboard is re-checked (a new group best lowers everyone
+// else). With more, each event supplies an equal share of the points needed, so any
+// `count` of the listed results together are enough.
+export function findKinchTargets(core, base, wcaId, places, count) {
+  const { people, events } = base;
+  const me = people.findIndex((p) => p.wcaId === wcaId);
+  if (me < 0) return null;
+  const scores = (base.kinchScores ||= events.map((e) => core.kinchEventScores(people, e)));
+  const totals = people.map((_, i) => scores.reduce((sum, s) => sum + s[i], 0));
+  const round = (total) => Math.round((total / events.length) * 100) / 100;
+  const shown = totals.map(round);
+  const rankNow = 1 + shown.filter((s) => s > shown[me]).length;
+  if (rankNow === 1) return { rankNow, rows: [] };
+  const targetRank = Math.max(1, rankNow - places);
+  const targetScore = [...shown].sort((a, b) => b - a)[targetRank - 1];
+  // Points (summed over events) still needed to show at least the target score.
+  const gap = Math.max(0, (targetScore - 0.005) * events.length - totals[me]) + 1e-7;
+
+  const rows = [];
+  events.forEach((ev, e) => {
+    for (const type of core.kinchTypes(ev.id)) {
+      const current = people[me].events[ev.id]?.[type] > 0 ? people[me].events[ev.id][type] : null;
+      const withValue = (value) => {
+        const copy = people.slice();
+        const slot = { single: null, average: null, ...copy[me].events[ev.id], [type]: value };
+        copy[me] = { ...copy[me], events: { ...copy[me].events, [ev.id]: slot } };
+        return core.kinchEventScores(copy, ev);
+      };
+      const enough = (value) => {
+        const next = withValue(value);
+        if (count > 1) return next[me] - scores[e][me] >= gap / count;
+        const mine = round(totals[me] - scores[e][me] + next[me]);
+        let above = 0;
+        for (let i = 0; i < people.length && above < targetRank; i += 1) {
+          if (i !== me && round(totals[i] - scores[e][i] + next[i]) > mine) above += 1;
+        }
+        return above < targetRank;
+      };
+
+      // Binary search for the least impressive result that is still enough.
+      let value = null;
+      if (ev.id === '333mbf') {
+        let lo = 3601;
+        let hi = 98 * 3600 + 3599;
+        if (enough(mbldValue(hi).value)) {
+          while (lo < hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            if (enough(mbldValue(mid).value)) hi = mid;
+            else lo = mid + 1;
+          }
+          value = mbldValue(lo);
+        }
+      } else if (enough(1)) {
+        let lo = 1;
+        let hi = current ? current - 1 : 10000000;
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          if (enough(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        value = { value: lo };
+        // A Fewest Moves average can only end in .00, .33 or .67.
+        if (ev.id === '333fm' && type === 'average') {
+          const whole = Math.floor(lo / 100) * 100;
+          value.value = whole + ([67, 33, 0].find((x) => whole + x <= lo) ?? 0);
+        }
+      }
+
+      // Better than any real result would be: treat as out of reach.
+      if (value && ev.id !== '333mbf' && value.value < (ev.id === '333fm' ? (type === 'average' ? 1600 : 16) : 20)) value = null;
+
+      const best = Math.min(...people.map((p) => p.events[ev.id]?.[type]).filter((v) => v > 0));
+      let need = null;
+      let cut = null;
+      if (value && ev.id === '333mbf') {
+        const m = Math.floor(value.seconds / 60);
+        const s = String(value.seconds % 60).padStart(2, '0');
+        need = `${value.points} points in ${m}:${s} or faster`;
+      } else if (value) {
+        need = core.formatResult(value.value, ev, type === 'average');
+        if (current) cut = ((current - value.value) / current) * 100;
+      }
+      rows.push({
+        eventName: ev.name,
+        type,
+        current: current ? core.formatResult(current, ev, type === 'average') : null,
+        need,
+        cut,
+        newBest: !!value && value.value < best,
+      });
+    }
+  });
+  // Smallest percentage improvement first, then events without one, then out of reach.
+  const order = (r) => (!r.need ? 2000 : r.cut ?? 1000);
+  rows.sort((a, b) => order(a) - order(b));
+  return { rankNow, targetRank, targetScore, scoreNow: shown[me], rows };
+}
+
+let targetToken = 0;
+
+function fillTargetCounts() {
+  const sel = byId('target-count');
+  const n = store.rankings?.events?.length || 0;
+  if (!sel || sel.options.length === n) return;
+  sel.innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i + 1}">${i + 1 === n ? `all ${n}` : i + 1}</option>`).join('');
+}
+
+async function drawKinchTarget() {
+  const my = ++targetToken;
+  const table = byId('target-table');
+  const note = byId('target-note');
+  const wcaId = byId('whatif-person-select')?.value;
+  if (!table || !note) return;
+  fillTargetCounts();
+  table.innerHTML = '';
+  const places = Math.floor(Number(byId('target-places').value));
+  const count = Number(byId('target-count').value) || 1;
+  if (!wcaId || !(places >= 1)) {
+    note.textContent = 'Pick a person and how many places to move up.';
+    return;
+  }
+  note.textContent = 'Working it out…';
+  let out;
+  try {
+    const core = await import('../rankings-core.js');
+    // Let the note appear before the sums start.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    if (my !== targetToken) return;
+    out = findKinchTargets(core, baseData(core), wcaId, places, count);
+  } catch (e) {
+    console.error('Kinch target failed:', e);
+    note.textContent = 'Could not work that out.';
+    return;
+  }
+  if (!out) {
+    note.textContent = 'That person is not in the current rankings.';
+    return;
+  }
+  if (out.rankNow === 1) {
+    note.textContent = `${nameOf(wcaId, '')} is already ranked #1 in Kinch.`;
+    return;
+  }
+  note.textContent =
+    `${nameOf(wcaId, '')} is #${out.rankNow} (${out.scoreNow.toFixed(2)}). For #${out.targetRank} (${out.targetScore.toFixed(2)}), ` +
+    (count === 1 ? 'hit any ONE of these:' : `hit any ${count} of these, each in a different event:`);
+  renderTable(table, out.rows, [
+    { key: 'event', label: 'Event', value: (r) => esc(`${r.eventName} ${r.type}`) },
+    { key: 'current', label: 'Now', value: (r) => esc(r.current ?? '—') },
+    { key: 'need', label: 'You need', value: (r) => (r.need ? esc(r.need) + (r.newBest ? ' (new group best)' : '') : 'not enough') },
+    { key: 'cut', label: 'Faster by', value: (r) => (r.cut === null ? '—' : `${r.cut.toFixed(1)}%`) },
+  ]);
+}
+
 let whatIfToken = 0;
 let whatIfWired = false;
 
@@ -615,6 +778,13 @@ function wireWhatIf() {
   if (whatIfWired) return;
   whatIfWired = true;
   byId('whatif-person-select')?.addEventListener('change', () => drawWhatIf());
+  byId('whatif-person-select')?.addEventListener('change', () => drawKinchTarget());
+  byId('target-count')?.addEventListener('change', () => drawKinchTarget());
+  let targetTimer = null;
+  byId('target-places')?.addEventListener('input', () => {
+    clearTimeout(targetTimer);
+    targetTimer = setTimeout(() => drawKinchTarget(), 300);
+  });
   const input = byId('whatif-input');
   let timer = null;
   input?.addEventListener('input', () => {
@@ -633,6 +803,7 @@ function populateWhatIfPeople() {
 export function renderWhatIf() {
   wireWhatIf();
   populateWhatIfPeople();
+  drawKinchTarget();
   drawWhatIf();
 }
 
