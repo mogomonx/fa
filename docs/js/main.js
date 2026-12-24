@@ -5,7 +5,7 @@ import { renderHomeMembers } from './tabs/home-members.js';
 import { renderSor, renderKinch } from './tabs/overall.js';
 import { renderEventTable, renderIndividual, renderTop100, renderHistory } from './tabs/events.js';
 import { renderFarCounts, renderAge, renderStreaks, renderUpcoming, renderConsistency, renderPrCounting, prCountEvents } from './tabs/misc.js';
-import { renderPodiums, renderSubX, renderAttendance, renderWhatIf, drawWhatIf } from './tabs/more-stats.js';
+import { renderPodiums, renderSubX, renderAttendance, renderWhatIf } from './tabs/more-stats.js';
 import { setupStatsList } from './tabs/stats-list.js';
 import { renderMembers } from './tabs/members.js';
 import { setupNameLinkDelegation } from './tabs/profile.js';
@@ -223,7 +223,6 @@ function populateSelects() {
   populateEventSelect('prcount-event-select', prCountEvents(), 'prCountEventId', renderPrCounting);
   populateEventSelect('podium-event-select', r.events, 'podiumEventId', renderPodiums);
   populateEventSelect('subx-event-select', r.events, 'subxEventId', renderSubX);
-  populateEventSelect('whatif-event-select', r.events, 'whatifEventId', drawWhatIf);
   populateCompareSelects();
 }
 
@@ -638,7 +637,6 @@ import('./auth.js').then((m) => m.setupAuth()).catch((err) => console.warn('Logi
   ['podium-sort-toggle', 'sort', 'podiumSort', renderPodiums],
   ['subx-type-toggle', 'type', 'subxType', renderSubX],
   ['attendance-view-toggle', 'view', 'attendanceView', renderAttendance],
-  ['whatif-type-toggle', 'type', 'whatifType', drawWhatIf],
 ].forEach(([id, attr, key, render]) => {
   setupToggle(id, attr, (value) => {
     state[key] = value;
