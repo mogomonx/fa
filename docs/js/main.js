@@ -14,6 +14,7 @@ import { setupImprovementDates, renderImprovement } from './tabs/improvement.js'
 import { populateRollingSelects, renderRolling } from './tabs/rolling.js';
 import { makeLazyRolling } from './rolling-core.js';
 import { setupDateBanner, restoreTimeTravel } from './timetravel/index.js';
+import { renderPrWhatIf, syncWhatIfBar } from './my-whatif.js';
 import { loadTravel, loadFrame } from './timetravel/storage.js';
 import { buildPeopleSnapshot, computeHistoricalSnapshot, computeStreaksSnapshot } from './timetravel/compute.js';
 
@@ -369,6 +370,7 @@ const RENDER = {
   subx: renderSubX,
   attendance: renderAttendance,
   whatif: renderWhatIf,
+  prwhatif: () => renderPrWhatIf(refreshAll),
   // Only country pages draw Rolling lazily (see LAZY below); every other list draws it once at load.
   rolling: () => {
     if (store.listKind !== 'country' || store.rolling) {
@@ -408,6 +410,7 @@ const LAZY = {
   'subtab-subx': ['subx'],
   'subtab-attendance': ['attendance'],
   'subtab-whatif': ['whatif'],
+  'subtab-prwhatif': ['prwhatif'],
 };
 
 const rendered = new Set(); // groups drawn since the data last changed
@@ -444,6 +447,7 @@ function refreshAll() {
   populateSelects();
   rendered.clear();
   renderVisible();
+  syncWhatIfBar();
 }
 
 // A personal profile list (one person, private): hide the group menu and open
