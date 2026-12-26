@@ -1552,3 +1552,10 @@ body.country-mode .stat-row[data-subtab="attendance"] { display: none; }
 .move-up { color: #3ba55c; }
 .move-down { color: #e5484d; }
 .live-table td, .live-table th { padding: .35rem .6rem; text-align: left; }
+
+/* Live (unverified) results merged into group pages */
+.live-dot { display: inline-block; width: 0.45em; height: 0.45em; margin-left: 0.35em; border-radius: 50%; background: #e5484d; vertical-align: middle; }
+.live-move, .live-was { margin-left: 0.35em; font-size: 0.75em; font-weight: 400; white-space: nowrap; }
+.live-move.up { color: #2e9e5b; }
+.live-move.down { color: #e5484d; }
+.live-was { opacity: 0.65; }
