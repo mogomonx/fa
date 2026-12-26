@@ -1,3 +1,4 @@
+import { liveMark } from '../live-overlay.js';
 import { store } from '../store.js';
 import { formatDate, flagEmoji } from '../format.js';
 import { nameLink, renderTable } from '../ui.js';
@@ -40,10 +41,10 @@ export function renderFaRecords() {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${eventIcon(event.id, event.name)}</td>
-      <td>${singleHolders[0] ? singleHolders[0].display : '—'}</td>
+      <td>${singleHolders[0] ? singleHolders[0].display + liveMark(singleHolders[0].live) : '—'}</td>
       <td>${singleHolders.map((h) => nameLink(h.wcaId, h.name)).join(', ') || '—'}</td>
       <td>${achievedAt(singleHolders, event.id, 'single')}</td>
-      <td>${event.hasAverage ? (averageHolders[0] ? averageHolders[0].display : '—') : 'N/A'}</td>
+      <td>${event.hasAverage ? (averageHolders[0] ? averageHolders[0].display + liveMark(averageHolders[0].live) : '—') : 'N/A'}</td>
       <td>${event.hasAverage ? (averageHolders.map((h) => nameLink(h.wcaId, h.name)).join(', ') || '—') : 'N/A'}</td>
       <td>${event.hasAverage ? achievedAt(averageHolders, event.id, 'average') : 'N/A'}</td>
     `;
@@ -85,7 +86,7 @@ export function renderRecentActivity() {
         return eventIcon(ev?.id, r.eventName);
       },
     },
-    { key: 'badges', label: 'Achievement', value: (r) => r.badges.map(badgeHtml).join(', ') },
+    { key: 'badges', label: 'Achievement', value: (r) => r.badges.map(badgeHtml).join(', ') + (r.live ? liveMark({ isNew: true }) : '') },
     { key: 'comp', label: 'Competition', value: (r) => esc([r.competitionName, r.round].filter(Boolean).join(' \u2013 ')) },
   ]);
 }
