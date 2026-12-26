@@ -1,6 +1,7 @@
 import { store, state } from '../store.js';
 import { formatDate, daysAgo, flagEmoji, kinchColor, formatResultLike, roundLabelFallback, placementSuffix } from '../format.js';
-import { showPanel, populateEventSelect } from '../ui.js';
+import { showPanel, populateEventSelect, renderTable, downloadCsv } from '../ui.js';
+import { individualColumns } from './events.js';
 import { eventIcon } from '../icons.js';
 import { renderNameSettings } from '../name-settings.js';
 import { upcomingProfileHtml } from './upcoming.js';
@@ -169,6 +170,23 @@ function renderProfile(wcaId) {
     `
     : '<p class="empty-note">Full result history isn\'t available for this list yet.</p>';
 
+  // Personal profiles only: every result of theirs, ranked (the lists' Results tab).
+  const rankEvents = personal ? (store.individual.events || []).filter((e) => eventIdsWithResults.includes(e.id)) : [];
+  const rankPaneHtml = rankEvents.length
+    ? `
+      <p class="board-note">Every one of your results (not just PRs), ranked.</p>
+      <div class="panel-controls">
+        <div class="event-picker" id="profile-rank-event-select"></div>
+        <div class="toggle" id="profile-rank-type-toggle">
+          <button type="button" class="toggle-btn" data-type="single">Single</button>
+          <button type="button" class="toggle-btn" data-type="average">Average</button>
+        </div>
+        <button type="button" class="csv-btn" id="profile-rank-csv">Export CSV</button>
+      </div>
+      <div id="profile-rank-table"></div>
+    `
+    : '<p class="empty-note">No ranked results yet.</p>';
+
   container.innerHTML = `
     <h2 style="margin-bottom:0.25rem;">${flag ? flag + ' ' : ''}${esc(name)}</h2>
     <p class="board-note"><a href="https://www.worldcubeassociation.org/persons/${wcaId}" target="_blank" rel="noopener">${wcaId} on the WCA site</a></p>
@@ -178,12 +196,15 @@ function renderProfile(wcaId) {
 
     <div class="subtabs" id="profile-tabs" style="margin-top:1.5rem;">
       <button type="button" class="subtab-btn active" data-ptab="results">Full results</button>
+      ${personal ? '<button type="button" class="subtab-btn" data-ptab="ranks">Results rankings</button>' : ''}
       <button type="button" class="subtab-btn" data-ptab="ages">PR age</button>
       <button type="button" class="subtab-btn" data-ptab="rolling">Rolling averages</button>
       <button type="button" class="subtab-btn" data-ptab="upcoming">Upcoming competitions</button>
     </div>
 
     <div class="profile-pane" id="profile-pane-results">${resultsPaneHtml}</div>
+
+    ${personal ? `<div class="profile-pane" id="profile-pane-ranks" hidden>${rankPaneHtml}</div>` : ''}
 
     <div class="profile-pane" id="profile-pane-ages" hidden>
       <p class="board-note">Their own current personal bests, oldest first.</p>
@@ -242,6 +263,8 @@ function renderProfile(wcaId) {
     renderProfileResultsForEvent(wcaId, state.profileResultsEventId);
   }
 
+  if (rankEvents.length) setupProfileRankings(rankEvents);
+
   // Personal profiles end with the display-name settings (and "Remove my profile").
   if (personal) renderNameSettings(container, store.personalListId);
 
@@ -249,6 +272,33 @@ function renderProfile(wcaId) {
   if (store.listKind === 'state') {
     import('../admin-person.js').then((m) => m.mountAdminPanel(container, wcaId)).catch(() => {});
   }
+}
+
+function setupProfileRankings(events) {
+  const table = document.getElementById('profile-rank-table');
+  const toggle = document.getElementById('profile-rank-type-toggle');
+  const current = () => events.find((e) => e.id === state.profileRankEventId) || events[0];
+  const type = () => (current().average && state.profileRankType === 'average' ? 'average' : 'single');
+
+  const draw = () => {
+    toggle.querySelectorAll('.toggle-btn').forEach((btn) => {
+      const off = btn.dataset.type === 'average' && !current().average;
+      btn.disabled = off;
+      btn.style.opacity = off ? '0.4' : '1';
+      btn.classList.toggle('active', btn.dataset.type === type());
+    });
+    renderTable(table, current()[type()]?.ranked || [], individualColumns(type(), false));
+  };
+
+  toggle.querySelectorAll('.toggle-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.profileRankType = btn.dataset.type;
+      draw();
+    });
+  });
+  document.getElementById('profile-rank-csv').addEventListener('click', () => downloadCsv('profile-rank-table', `${current().id}-${type()}-results.csv`));
+  populateEventSelect('profile-rank-event-select', events, 'profileRankEventId', draw);
+  draw();
 }
 
 // Finds the result a PR came from: same person, event and date, and the
