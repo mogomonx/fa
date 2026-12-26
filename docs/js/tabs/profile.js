@@ -2,6 +2,7 @@ import { store, state } from '../store.js';
 import { formatDate, daysAgo, flagEmoji, kinchColor, formatResultLike, roundLabelFallback, placementSuffix } from '../format.js';
 import { showPanel, populateEventSelect, renderTable, downloadCsv } from '../ui.js';
 import { individualColumns } from './events.js';
+import { liveMark } from '../live-overlay.js';
 import { eventIcon } from '../icons.js';
 import { renderNameSettings } from '../name-settings.js';
 import { upcomingProfileHtml } from './upcoming.js';
@@ -81,8 +82,8 @@ function recordsTableHtml(wcaId, personal) {
         <td class="dim">${num(sr.continent)}</td>
         <td class="dim">${num(sr.world)}</td>
         ${personal ? '' : `<td>${s ? `#${s.rank}` : '—'}</td>`}
-        <td class="result-cell split-l">${s ? s.display : '—'}</td>
-        <td class="result-cell split-r">${event.hasAverage ? (a ? a.display : '—') : 'N/A'}</td>
+        <td class="result-cell split-l">${s ? s.display + liveMark(s.live) : '—'}</td>
+        <td class="result-cell split-r">${event.hasAverage ? (a ? a.display + liveMark(a.live) : '—') : 'N/A'}</td>
         ${personal ? '' : `<td>${a ? `#${a.rank}` : '—'}</td>`}
         <td class="dim">${num(ar.world)}</td>
         <td class="dim">${num(ar.continent)}</td>
