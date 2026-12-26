@@ -70,12 +70,15 @@ export function renderIndividual() {
   const effectiveType = hasAverage ? state.individualType : 'single';
   const data = event[effectiveType];
 
-  const columns = [
-    { key: 'rank', label: '#', value: (r) => r.rank },
-    { key: 'name', label: 'Name', value: (r) => nameLink(r.wcaId, r.name) },
-    { key: 'pr', label: 'PR order', value: (r) => prOrderCell(r.prRank) },
-  ];
-  if (effectiveType === 'average') {
+  renderTable(document.getElementById('individual-results-table'), data ? data.ranked : [], individualColumns(effectiveType));
+}
+
+// Columns for a table of ranked results. The profile's copy leaves the name out.
+export function individualColumns(type, withName = true) {
+  const columns = [{ key: 'rank', label: '#', value: (r) => r.rank }];
+  if (withName) columns.push({ key: 'name', label: 'Name', value: (r) => nameLink(r.wcaId, r.name) });
+  columns.push({ key: 'pr', label: 'PR order', value: (r) => prOrderCell(r.prRank) });
+  if (type === 'average') {
     columns.push({
       key: 'solves',
       label: 'Solves',
@@ -88,8 +91,7 @@ export function renderIndividual() {
     value: (r) => `<span class="solves-cell">${compText(r) || '—'}</span>`,
   });
   columns.push({ key: 'result', label: 'Result', value: (r) => esc(r.display) });
-
-  renderTable(document.getElementById('individual-results-table'), data ? data.ranked : [], columns);
+  return columns;
 }
 
 // ---------- Top 100 ----------
