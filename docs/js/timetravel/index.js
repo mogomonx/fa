@@ -79,7 +79,8 @@ function recompute(refreshAll) {
     store.streaks = live.streaks;
   } else {
     const label = viewLabel(start, end);
-    const events = live.rankings.events;
+    // FTO only counts from its first official day, so earlier date views leave it out.
+    const events = live.rankings.events.filter((e) => e.id !== 'fto' || !end || end >= '2027-01-02');
     const all = store.fullResults.entries || [];
     // Everything up to the end date (used to judge PRs and records) ...
     const upToEnd = all.filter((e) => e.date && (!end || e.date <= end));
