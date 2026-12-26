@@ -1,5 +1,6 @@
 import { store, state } from '../store.js';
 import { formatDate } from '../format.js';
+import { liveMark } from '../live-overlay.js';
 import { nameLink, renderTable, renderDetailedTable, addPositionColumn, esc } from '../ui.js';
 
 // These helpers return finished (escaped) HTML text.
@@ -54,7 +55,7 @@ export function renderEventTable() {
       return `<span class="solves-cell">${compText(b) || '—'}</span>`;
     },
   });
-  columns.push({ key: 'result', label: 'Result', value: (r) => esc(r.display) });
+  columns.push({ key: 'result', label: 'Result', value: (r) => esc(r.display) + liveMark(r.live) });
 
   renderTable(container, rows, columns);
 }
