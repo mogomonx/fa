@@ -501,7 +501,7 @@ async function loadData() {
     throw friendly('Could not work out these rankings in your browser. Try reloading; if it keeps happening, the data server may be having trouble.');
   }
 
-  const [rankings, individual, historical, upcoming, fullResults, streaks, recentActivity, rolling, meta] = instant
+  let [rankings, individual, historical, upcoming, fullResults, streaks, recentActivity, rolling, meta] = instant
     ? [instant.rankings, instant.individual, instant.historical, null, null, null, null, null, { level: isCountry ? 'country' : 'basic' }]
     : await Promise.all([
       fetchJson('rankings.json', true),
@@ -518,6 +518,13 @@ async function loadData() {
 
   await applyOwnName(ownNamePromise, { rankings, individual, historical, upcoming, fullResults, streaks, recentActivity, rolling });
   mark('own name applied');
+
+  // Groups: lay this weekend's unverified WCA Live PRs over the official rankings.
+  if (store.listKind === 'group') {
+    const live = await import('./live-overlay.js').catch(() => null);
+    if (live) ({ rankings, individual, recentActivity } = await live.applyLiveResults(source, { rankings, individual, recentActivity }));
+    mark('live results');
+  }
   store.personal = source.list?.kind === 'personal';
   store.personalListId = source.listId;
 
