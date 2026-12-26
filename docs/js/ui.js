@@ -324,7 +324,7 @@ function tableContainerToCsv(containerId) {
     .join('\n');
 }
 
-function downloadCsv(containerId, filename) {
+export function downloadCsv(containerId, filename) {
   const csv = tableContainerToCsv(containerId);
   if (!csv) return;
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
