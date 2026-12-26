@@ -10,7 +10,7 @@ function places(list, value, higherIsBetter) {
   return new Map(list.map((row) => [row.wcaId, 1 + list.filter((o) => (higherIsBetter ? value(o) > value(row) : value(o) < value(row))).length]));
 }
 
-function markList(before, after, value, higherIsBetter, liveIds, format) {
+export function markList(before, after, value, higherIsBetter, liveIds, format, title) {
   const oldPlace = places(before, value, higherIsBetter);
   const newPlace = places(after, value, higherIsBetter);
   const oldRow = new Map(before.map((r) => [r.wcaId, r]));
@@ -20,7 +20,7 @@ function markList(before, after, value, higherIsBetter, liveIds, format) {
     const isNew = liveIds.has(row.wcaId);
     if (!move && !isNew) continue;
     const changed = old && value(old) !== value(row);
-    row.live = { isNew, move, was: isNew && changed ? format(old) : null };
+    row.live = { title, isNew, move, was: isNew && changed ? format(old) : null };
   }
 }
 
@@ -115,7 +115,8 @@ export async function applyLiveResults(source, data) {
 // The small marker: a dot for an unverified result, plus places moved and the old value.
 export function liveMark(live) {
   if (!live) return '';
-  const dot = live.isNew ? '<span class="live-dot" title="Live result, not yet verified by WCA"></span>' : '';
+  const title = live.title || 'Live result, not yet verified by WCA';
+  const dot = live.isNew ? `<span class="live-dot" title="${title}"></span>` : '';
   const move = live.move ? `<span class="live-move ${live.move > 0 ? 'up' : 'down'}">${live.move > 0 ? '▲' : '▼'}${Math.abs(live.move)}</span>` : '';
   const was = live.was ? `<span class="live-was">was ${esc(live.was)}</span>` : '';
   return dot + move + was;
