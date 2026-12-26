@@ -1,5 +1,6 @@
 import { store, state } from '../store.js';
 import { kinchColor } from '../format.js';
+import { liveMark } from '../live-overlay.js';
 import { nameLink, renderTable, renderDetailedTable, addPositionColumn } from '../ui.js';
 
 function showView(prefix, view) {
@@ -20,7 +21,7 @@ function renderSorLeaderboard() {
   renderTable(document.getElementById('sum-of-ranks-table'), rows, [
     { key: 'rank', label: '#', value: () => '' },
     { key: 'name', label: 'Name', value: (r) => nameLink(r.wcaId, r.name) },
-    { key: 'total', label: 'Total', value: (r) => r.total },
+    { key: 'total', label: 'Total', value: (r) => r.total + liveMark(r.live) },
   ]);
   addPositionColumn('sum-of-ranks-table');
 }
@@ -55,7 +56,7 @@ function renderKinchLeaderboard() {
   renderTable(document.getElementById('kinch-table'), store.rankings.kinch.overall, [
     { key: 'rank', label: '#', value: () => '' },
     { key: 'name', label: 'Name', value: (r) => nameLink(r.wcaId, r.name) },
-    { key: 'score', label: 'Kinch', value: (r) => `<span style="color:${kinchColor(r.score)}">${r.score.toFixed(2)}</span>` },
+    { key: 'score', label: 'Kinch', value: (r) => `<span style="color:${kinchColor(r.score)}">${r.score.toFixed(2)}</span>${liveMark(r.live)}` },
   ]);
   addPositionColumn('kinch-table');
 }
