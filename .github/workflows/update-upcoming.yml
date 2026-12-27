@@ -55,6 +55,20 @@ jobs:
           node scripts/fetch-state-upcoming.js $STATE_SLUGS
           node scripts/upload-lists.js --files=upcoming.json $STATE_SLUGS
 
+      # State pages are public and are served from R2 (scripts/upload-lists.js stages them).
+      # Not continue-on-error: if this fails the pages would keep showing the old R2 copy,
+      # so the run should go red.
+      - name: Copy state pages to R2
+        if: ${{ !cancelled() }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          [ -d build/publish ] || { echo "No state files this run."; exit 0; }
+          aws s3 cp build/publish/ s3://wca-parquet-data/pages/ --recursive \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
       - name: Scan upcoming competitions
         if: ${{ !cancelled() && steps.sync.outputs.slugs != '' }}
         env:
