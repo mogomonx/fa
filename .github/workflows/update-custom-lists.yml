@@ -188,6 +188,21 @@ jobs:
           aws s3 cp build/pages/au/people/ s3://wca-parquet-data/pages/au/people/ --recursive \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
 
+                # Everyone's results and official ranks in small files, for worldwide profiles
+      # (scripts/build-world-profiles.py). Nothing reads them yet.
+      - name: Build and upload world profiles
+        if: steps.mode.outputs.mode != 'pending' && steps.convert.outcome == 'success'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          PARQUET_DIR=build/parquet python scripts/build-world-profiles.py
+          aws s3 cp build/world/people/ s3://wca-parquet-data/pages/people/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
       # Daily: personal bests + official ranks for finished lists, read from the Parquet files
       # made a moment ago. If the conversion did not succeed (or the extractor fails), the WCA
       # API (fetch.js) is used instead. !cancelled() so a failed export download above does not
