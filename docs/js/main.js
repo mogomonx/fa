@@ -13,6 +13,7 @@ import { populateCompareSelects, renderHeadToHead, renderNemesis } from './tabs/
 import { setupImprovementDates, renderImprovement } from './tabs/improvement.js';
 import { populateRollingSelects, renderRolling } from './tabs/rolling.js';
 import { makeLazyRolling } from './rolling-core.js';
+import { fetchPage } from './country-pages.js';
 import { setLoader, markLoaded, hasData, ensureData, ALL_DATA } from './data.js';
 import { setupDateBanner, restoreTimeTravel } from './timetravel/index.js';
 import { renderPrWhatIf, syncWhatIfBar } from './my-whatif.js';
@@ -164,6 +165,18 @@ function applyOwnName(data) {
 }
 
 async function fetchJson(file, required) {
+  // State pages are public and come from R2. Anything not there yet (or if R2 is down)
+  // comes from Supabase, as every other list does.
+  if (source.list?.kind === 'state') {
+    try {
+      const t0 = performance.now();
+      const json = await fetchPage(LIST_ID, file.replace(/\.json$/, ''));
+      fileTimes.push({ file, from: 'R2', download_ms: Math.round(performance.now() - t0) });
+      return json;
+    } catch (e) {
+      console.info(`${file} is not on R2 (${e.message}); using Supabase.`);
+    }
+  }
   try {
     const t0 = performance.now();
     const { data, error } = await source.supabase.storage.from('list-data').download(`${source.listId}/${file}`);
