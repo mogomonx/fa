@@ -42,7 +42,7 @@ export function populateCompareSelects() {
   $(CHASING_ID).onchange = renderChasing;
 
   // First time only: the first two people, then the logged-in user in the first box.
-  if (!h2hDefaulted && listPeople().length) {
+  if (!h2hDefaulted && !store.rankings.partial && listPeople().length) {
     h2hDefaulted = true;
     const people = listPeople();
     pickers[0].set(people[0].wcaId);
