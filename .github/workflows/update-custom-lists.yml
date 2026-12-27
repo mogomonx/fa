@@ -173,23 +173,8 @@ jobs:
           aws s3 cp build/pages/ s3://wca-parquet-data/pages/ --recursive \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
 
-                # Each person's full results, split into small shared files for profiles
-      # (scripts/build-person-shards.py). Nothing reads them yet.
-      - name: Build and upload person shards
-        if: steps.mode.outputs.mode != 'pending' && steps.convert.outcome == 'success'
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-        run: |
-          pip install --quiet duckdb
-          PARQUET_DIR=build/parquet python scripts/build-person-shards.py AU
-          aws s3 cp build/pages/au/people/ s3://wca-parquet-data/pages/au/people/ --recursive \
-            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
-
-                # Everyone's results and official ranks in small files, for worldwide profiles
-      # (scripts/build-world-profiles.py). Nothing reads them yet.
+      # Everyone's results and official ranks in small files, for worldwide profiles
+      # (scripts/build-world-profiles.py).
       - name: Build and upload world profiles
         if: steps.mode.outputs.mode != 'pending' && steps.convert.outcome == 'success'
         continue-on-error: true
@@ -201,6 +186,26 @@ jobs:
           pip install --quiet duckdb
           PARQUET_DIR=build/parquet python scripts/build-world-profiles.py
           aws s3 cp build/world/people/ s3://wca-parquet-data/pages/people/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+      # Event rankings for the world, continents and countries, in pages
+      # (scripts/build-world-rankings.py). Only changed pages are uploaded, and the list of
+      # what is uploaded (rank-manifest.json) is saved last. Nothing reads them yet.
+      - name: Build and upload world rankings
+        if: steps.mode.outputs.mode != 'pending' && steps.convert.outcome == 'success'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          aws s3 cp s3://wca-parquet-data/pages/rank-manifest.json build/rank-manifest.previous.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}" || echo "No earlier manifest: uploading every page."
+          PARQUET_DIR=build/parquet WCA_EXPORT_DIR=/tmp/wca-export python scripts/build-world-rankings.py
+          aws s3 cp build/world/rank/ s3://wca-parquet-data/pages/rank/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+          aws s3 cp build/world/rank-manifest.json s3://wca-parquet-data/pages/rank-manifest.json \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
 
       # Daily: personal bests + official ranks for finished lists, read from the Parquet files
