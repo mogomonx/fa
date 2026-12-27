@@ -6,8 +6,11 @@ import { liveMark } from '../live-overlay.js';
 import { eventIcon } from '../icons.js';
 import { renderNameSettings } from '../name-settings.js';
 import { upcomingProfileHtml } from './upcoming.js';
+import { PROFILE_DATA, hasData, ensureData } from '../data.js';
 
 const WCA_ID_RE = /^[0-9]{4}[A-Z]{4}[0-9]{2}$/;
+
+let wanted = null; // the latest profile asked for
 
 export function showProfile(wcaId) {
   // The id usually comes from a data-wcaid attribute in the page, so check its shape first.
@@ -21,8 +24,23 @@ export function showProfile(wcaId) {
   if (activeTab && activeTab.dataset.tab !== 'profile') {
     state.previousTab = activeTab.dataset.tab;
   }
-  renderProfile(wcaId);
+  wanted = wcaId;
+  if (hasData(PROFILE_DATA)) {
+    renderProfile(wcaId);
+    showPanel('profile');
+    return;
+  }
+  const container = document.getElementById('profile-content');
+  container.innerHTML = '<p class="empty-note">Loading profile…</p>';
   showPanel('profile');
+  ensureData(PROFILE_DATA)
+    .then(() => {
+      if (wanted === wcaId) renderProfile(wcaId);
+    })
+    .catch((err) => {
+      console.error('Could not load the profile data:', err);
+      if (wanted === wcaId) container.innerHTML = '<p class="empty-note">Could not load this profile. Go back and try again.</p>';
+    });
 }
 
 // Name links anywhere on the page open that person's profile.
