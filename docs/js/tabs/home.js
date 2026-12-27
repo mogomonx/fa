@@ -10,6 +10,7 @@ const esc = (s) =>
 
 // Where each holder set the record, e.g. "Comp A – Final". Ties list each distinct place.
 function achievedAt(holders, eventId, type) {
+  if (!store.individual) return '…'; // still on its way
   const places = [];
   for (const h of holders) {
     const b = store.individual.breakdowns?.[h.wcaId]?.[eventId]?.[type];
