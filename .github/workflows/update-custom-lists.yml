@@ -184,6 +184,7 @@ jobs:
           AWS_DEFAULT_REGION: auto
         run: |
           pip install --quiet duckdb
+          aws configure set default.s3.max_concurrent_requests 50
           PARQUET_DIR=build/parquet python scripts/build-world-profiles.py
           aws s3 cp build/world/people/ s3://wca-parquet-data/pages/people/ --recursive --only-show-errors \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
@@ -202,10 +203,30 @@ jobs:
           pip install --quiet duckdb
           aws s3 cp s3://wca-parquet-data/pages/rank-manifest.json build/rank-manifest.previous.json \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}" || echo "No earlier manifest: uploading every page."
+          aws configure set default.s3.max_concurrent_requests 50
           PARQUET_DIR=build/parquet WCA_EXPORT_DIR=/tmp/wca-export python scripts/build-world-rankings.py
           aws s3 cp build/world/rank/ s3://wca-parquet-data/pages/rank/ --recursive --only-show-errors \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
           aws s3 cp build/world/rank-manifest.json s3://wca-parquet-data/pages/rank-manifest.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+      # Sum of Ranks and Kinch for the same regions (scripts/build-world-totals.js), from the
+      # bests the step above saved. Only changed pages are uploaded. Nothing reads them yet.
+      - name: Build and upload world Sum of Ranks and Kinch
+        if: steps.mode.outputs.mode != 'pending' && steps.convert.outcome == 'success'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          aws configure set default.s3.max_concurrent_requests 50
+          aws s3 cp s3://wca-parquet-data/pages/totals-manifest.json build/totals-manifest.previous.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}" || echo "No earlier manifest: uploading every page."
+          node --max-old-space-size=8000 scripts/build-world-totals.js
+          aws s3 cp build/world/totals/ s3://wca-parquet-data/pages/totals/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+          aws s3 cp build/world/totals-manifest.json s3://wca-parquet-data/pages/totals-manifest.json \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
 
       # Daily: personal bests + official ranks for finished lists, read from the Parquet files
