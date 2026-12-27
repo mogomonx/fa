@@ -69,7 +69,7 @@ export async function applyLiveResults(source, data) {
     if (!result) return data;
     const { rankings, changes } = result;
 
-    const breakdowns = { ...(data.individual?.breakdowns || {}) };
+    const solvesFor = []; // added to individual-rankings.json when it arrives
     const items = [];
     for (const [wcaId, list] of changes) {
       for (const c of list) {
@@ -78,15 +78,16 @@ export async function applyLiveResults(source, data) {
         if (!row || !event) continue;
         const def = core.activeEvents().find((e) => e.id === c.eventId);
         const show = (v) => core.formatResult(v, def, c.type === 'average');
-        const person = (breakdowns[wcaId] = { ...breakdowns[wcaId] });
-        person[c.eventId] = {
-          ...person[c.eventId],
-          [c.type]: {
+        solvesFor.push({
+          wcaId,
+          eventId: c.eventId,
+          type: c.type,
+          breakdown: {
             competitionName: row.competition_name,
             round: row.round_label,
             solves: Array.isArray(row.attempts) ? row.attempts.filter((v) => v !== 0).map((v) => ({ display: core.formatResult(v, def, false) || (v === -1 ? 'DNF' : 'DNS'), dropped: false })) : null,
           },
-        };
+        });
         items.push({
           live: true,
           date: String(row.entered_at || row.created_at).slice(0, 10),
@@ -101,9 +102,18 @@ export async function applyLiveResults(source, data) {
       }
     }
     items.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
+    const patchIndividual = (individual) => {
+      if (!individual) return individual;
+      const breakdowns = { ...(individual.breakdowns || {}) };
+      for (const { wcaId, eventId, type, breakdown } of solvesFor) {
+        const person = (breakdowns[wcaId] = { ...breakdowns[wcaId] });
+        person[eventId] = { ...person[eventId], [type]: breakdown };
+      }
+      return { ...individual, breakdowns };
+    };
     return {
       rankings,
-      individual: data.individual && { ...data.individual, breakdowns },
+      patchIndividual,
       recentActivity: { windowDays: 14, ...data.recentActivity, items: [...items, ...(data.recentActivity?.items || [])] },
     };
   } catch (err) {
