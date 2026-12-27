@@ -13,6 +13,7 @@ import { populateCompareSelects, renderHeadToHead, renderNemesis } from './tabs/
 import { setupImprovementDates, renderImprovement } from './tabs/improvement.js';
 import { populateRollingSelects, renderRolling } from './tabs/rolling.js';
 import { makeLazyRolling } from './rolling-core.js';
+import { setLoader, markLoaded, hasData, ensureData, ALL_DATA } from './data.js';
 import { setupDateBanner, restoreTimeTravel } from './timetravel/index.js';
 import { renderPrWhatIf, syncWhatIfBar } from './my-whatif.js';
 import { loadTravel, loadFrame } from './timetravel/storage.js';
@@ -153,15 +154,13 @@ async function lookupOwnName() {
   return null;
 }
 
-// Applies the swap once the data is here. Skipped (no walk through the data)
+// Applies the swap to a file as it arrives. Skipped (no walk through the data)
 // when the person isn't on this list at all, e.g. someone from another state
 // opening Victoria.
-async function applyOwnName(ownNamePromise, datasets) {
-  const own = await ownNamePromise;
-  if (!own) return;
-  const onList = (datasets.rankings?.people || []).some((p) => p.wcaId === own.wcaId);
-  if (!onList) return;
-  renameEverywhere(datasets, own.wcaId, own.name);
+let ownName = null;
+
+function applyOwnName(data) {
+  if (ownName && data) renameEverywhere(data, ownName.wcaId, ownName.name);
 }
 
 async function fetchJson(file, required) {
@@ -211,19 +210,37 @@ async function loadInstant() {
   }
 }
 
+// Draws only once the files it reads are here (toggles and event buttons can be
+// pressed while a file is still on its way).
+const whenReady = (keys, draw) => () => {
+  if (hasData(keys)) draw();
+};
+const drawIndividual = whenReady(['individual'], renderIndividual);
+const drawTop100 = whenReady(['individual'], renderTop100);
+const drawHistory = whenReady(['historical'], renderHistory);
+const drawFarCounts = whenReady(['historical'], renderFarCounts);
+const drawAge = whenReady(['historical', 'individual'], renderAge);
+const drawStreaks = whenReady(['streaks'], renderStreaks);
+const drawImprovement = whenReady(['fullResults'], renderImprovement);
+const drawConsistency = whenReady(['fullResults'], renderConsistency);
+const drawPrCounting = whenReady(['fullResults'], renderPrCounting);
+const drawPodiums = whenReady(['fullResults'], renderPodiums);
+const drawSubX = whenReady(['fullResults'], renderSubX);
+const drawAttendance = whenReady(['fullResults'], renderAttendance);
+
 // Event dropdowns -- also re-run by time travel (data swapped underneath).
 function populateSelects() {
   const r = store.rankings;
   populateEventSelect('event-select', r.events, 'eventId', renderEventTable);
-  populateEventSelect('individual-event-select', store.individual.events, 'individualEventId', renderIndividual);
-  populateEventSelect('history-event-select', r.events, 'historyEventId', renderHistory);
-  populateEventSelect('age-event-select', r.events, 'ageEventId', renderAge);
-  if (store.streaks) populateEventSelect('streaks-event-select', store.streaks.events, 'streaksEventId', renderStreaks);
-  populateEventSelect('improvement-event-select', r.events, 'improvementEventId', renderImprovement);
-  populateEventSelect('consistency-event-select', r.events, 'consistencyEventId', renderConsistency);
-  populateEventSelect('prcount-event-select', prCountEvents(), 'prCountEventId', renderPrCounting);
-  populateEventSelect('podium-event-select', r.events, 'podiumEventId', renderPodiums);
-  populateEventSelect('subx-event-select', r.events, 'subxEventId', renderSubX);
+  if (store.individual) populateEventSelect('individual-event-select', store.individual.events, 'individualEventId', drawIndividual);
+  populateEventSelect('history-event-select', r.events, 'historyEventId', drawHistory);
+  populateEventSelect('age-event-select', r.events, 'ageEventId', drawAge);
+  if (store.streaks) populateEventSelect('streaks-event-select', store.streaks.events, 'streaksEventId', drawStreaks);
+  populateEventSelect('improvement-event-select', r.events, 'improvementEventId', drawImprovement);
+  populateEventSelect('consistency-event-select', r.events, 'consistencyEventId', drawConsistency);
+  populateEventSelect('prcount-event-select', prCountEvents(), 'prCountEventId', drawPrCounting);
+  populateEventSelect('podium-event-select', r.events, 'podiumEventId', drawPodiums);
+  populateEventSelect('subx-event-select', r.events, 'subxEventId', drawSubX);
   populateCompareSelects();
 }
 
@@ -306,25 +323,20 @@ function withCountrySnapshots(draw, loadingId) {
   };
 }
 
-// ---------- Lazy drawing ----------
-// Drawing every tab at load was the biggest single cost of opening a big list
-// (about 300 ms on a laptop, over a second on a slow phone). Now only what is on
-// screen is drawn when the page loads; every other tab, and every Misc
-// statistic, is drawn the first time it is opened.
+// ---------- Lazy drawing and loading ----------
+// Only rankings.json is downloaded when the page opens. A tab is drawn the first
+// time it is opened, and the files it reads (NEEDS) are fetched then.
 //
 // Opening is detected by watching the panels' "active" class (setupLazyRendering),
 // so it works however a tab is opened: side menu, Home links, the Members button,
 // Random statistic, and so on.
 //
 // When the data underneath changes (On This Date / Time frame), everything drawn
-// so far is marked stale and only the visible tab is redrawn (refreshAll).
+// so far is marked stale and only the visible tab is redrawn (refreshAll). The
+// LIVE groups always show present-day data, so they are not redrawn.
 //
-// Not lazy: Upcoming, Recent activity, Improvement, Consistency and Rolling are
-// drawn once at load, as before. They always show live data, so time travel
-// never redraws them, and they are cheap.
-//
-// To add a statistic that depends on the (time-travelled) data: add a group to
-// RENDER, and map its panel id to the group in LAZY.
+// To add a statistic: add a group to RENDER, map its panel id to it in LAZY, and
+// list the files it reads in NEEDS.
 
 // What each group draws.
 const RENDER = {
@@ -371,7 +383,10 @@ const RENDER = {
   attendance: renderAttendance,
   whatif: renderWhatIf,
   prwhatif: () => renderPrWhatIf(refreshAll),
-  // Only country pages draw Rolling lazily (see LAZY below); every other list draws it once at load.
+  upcoming: () => renderUpcoming(),
+  improvement: () => renderImprovement(),
+  consistency: () => renderConsistency(),
+  // Country pages load every result first; other lists already have them by now (NEEDS).
   rolling: () => {
     if (store.listKind !== 'country' || store.rolling) {
       renderRolling();
@@ -388,6 +403,32 @@ const RENDER = {
   },
 };
 
+// The files each group reads besides rankings.json.
+const NEEDS = {
+  individual: ['individual'],
+  top100: ['individual'],
+  farcounts: ['historical'],
+  age: ['historical', 'individual'],
+  history: ['historical'],
+  streaks: ['streaks'],
+  prcount: ['fullResults'],
+  podiums: ['fullResults'],
+  subx: ['fullResults'],
+  attendance: ['fullResults'],
+  prwhatif: ['individual'],
+  rolling: ['rolling'],
+  upcoming: ['upcoming'],
+  improvement: ['fullResults'],
+  consistency: ['fullResults'],
+};
+
+// These are drawn straight from rankings.json, then again once the solves and
+// competition names (individual-rankings.json) arrive.
+const EXTRAS = { records: ['individual'], 'event-table': ['individual'] };
+
+// Groups that date views leave alone.
+const LIVE = new Set(['upcoming', 'improvement', 'consistency', 'rolling']);
+
 // Which groups a panel needs when it is shown (key = the panel's element id).
 const LAZY = {
   'tab-home': ['home-members'],
@@ -395,6 +436,10 @@ const LAZY = {
   'tab-events': ['event-table'],
   'tab-individual': ['individual'],
   'tab-overall': ['overall'],
+  'tab-rolling': ['rolling'],
+  'subtab-upcoming': ['upcoming'],
+  'subtab-improvement': ['improvement'],
+  'subtab-consistency': ['consistency'],
   'tab-members': ['members'],
   'subtab-top100': ['top100'],
   'subtab-farcounts': ['farcounts'],
@@ -415,8 +460,7 @@ const LAZY = {
 
 const rendered = new Set(); // groups drawn since the data last changed
 
-function renderGroup(group) {
-  if (rendered.has(group) || !RENDER[group]) return;
+function draw(group) {
   const t0 = performance.now();
   try {
     RENDER[group]();
@@ -429,10 +473,47 @@ function renderGroup(group) {
   console.info(`Drew "${group}" in ${Math.round(performance.now() - t0)} ms`);
 }
 
+// A "Loading…" line at the bottom of a panel while its files are on the way.
+function loadingNote(panel) {
+  let note = panel.querySelector(':scope > .loading-note');
+  if (!note) {
+    note = document.createElement('p');
+    note.className = 'empty-note loading-note';
+    panel.appendChild(note);
+  }
+  note.textContent = 'Loading…';
+  return note;
+}
+
+function renderGroup(group, panel) {
+  if (rendered.has(group) || !RENDER[group]) return;
+  const needs = NEEDS[group] || [];
+  if (!hasData(needs)) {
+    const note = loadingNote(panel);
+    ensureData(needs)
+      .then(() => {
+        note.remove();
+        renderGroup(group, panel);
+      })
+      .catch((err) => {
+        console.error(`Could not load data for "${group}":`, err);
+        note.textContent = 'Could not load this. Open the tab again to retry.';
+      });
+    return;
+  }
+  draw(group);
+  const extras = EXTRAS[group];
+  if (extras && !hasData(extras)) {
+    ensureData(extras)
+      .then(() => draw(group))
+      .catch((err) => console.warn(`Extra columns for "${group}" unavailable:`, err));
+  }
+}
+
 // Draws whatever is on screen right now (cheap when it is already drawn).
 function renderVisible() {
   const panels = document.querySelectorAll('.tab-panel.active, #tab-misc.active > .subtab-panel.active');
-  panels.forEach((panel) => (LAZY[panel.id] || []).forEach(renderGroup));
+  panels.forEach((panel) => (LAZY[panel.id] || []).forEach((group) => renderGroup(group, panel)));
 }
 
 function setupLazyRendering() {
@@ -445,7 +526,7 @@ function setupLazyRendering() {
 // Passed to time travel so it can refresh the UI after swapping data.
 function refreshAll() {
   populateSelects();
-  rendered.clear();
+  for (const group of [...rendered]) if (!LIVE.has(group)) rendered.delete(group);
   renderVisible();
   syncWhatIfBar();
 }
@@ -475,6 +556,45 @@ async function enterPersonalMode() {
   a.remove();
 }
 
+// ---------- Files fetched on demand ----------
+
+const FILES = {
+  individual: 'individual-rankings.json',
+  historical: 'historical-records.json',
+  upcoming: 'upcoming.json',
+  fullResults: 'full-results.json',
+  streaks: 'streaks.json',
+  rolling: 'rolling-averages.json',
+};
+const REQUIRED = new Set(['individual', 'historical']);
+const DATE_VIEW_KEYS = new Set(['individual', 'historical', 'streaks']); // also kept on store.live
+let patchIndividual = null; // adds live results' solves once individual-rankings.json is here
+
+async function loadFile(key) {
+  // State lists have no rolling-averages.json (H2): work the tables out from the full results,
+  // one event and format at a time. A leftover file from the first state build is ignored.
+  if (key === 'rolling' && store.listKind === 'state') {
+    await ensureData(['fullResults']);
+    store.rolling = store.fullResults.entries.length
+      ? makeLazyRolling(() => store.fullResults.entries, store.live.rankings.people || [], store.live.rankings.events || [])
+      : null;
+    populateRollingSelects();
+    return;
+  }
+
+  const t0 = performance.now();
+  let data = await fetchJson(FILES[key], REQUIRED.has(key));
+  applyOwnName(data);
+  if (key === 'individual' && patchIndividual) data = patchIndividual(data);
+  store[key] = key === 'fullResults' ? data || { entries: [] } : data;
+  if (DATE_VIEW_KEYS.has(key)) store.live[key] = data;
+  if (key === 'rolling') populateRollingSelects();
+  // These two pickers list the events in their own file, so they are filled when it arrives.
+  if (key === 'individual') populateEventSelect('individual-event-select', data.events, 'individualEventId', drawIndividual);
+  if (key === 'streaks' && data) populateEventSelect('streaks-event-select', data.events, 'streaksEventId', drawStreaks);
+  console.info(`Fetched ${FILES[key]} in ${Math.round(performance.now() - t0)} ms`);
+}
+
 async function loadData() {
   if (!LIST_ID) return; // store.js is redirecting to home.html
   mark('page script started');
@@ -484,11 +604,10 @@ async function loadData() {
   const isState = kind === 'state';
   const isCountry = kind === 'country';
   store.listKind = kind || 'group';
+  store.personal = kind === 'personal';
+  store.personalListId = source.listId;
   if (isState) document.body.classList.add('state-mode');
-  if (isCountry) {
-    document.body.classList.add('country-mode');
-    LAZY['tab-rolling'] = ['rolling'];
-  }
+  if (isCountry) document.body.classList.add('country-mode');
   if (isState || isCountry) {
     const statesLink = document.getElementById('states-link');
     if (statesLink) statesLink.hidden = false;
@@ -505,49 +624,55 @@ async function loadData() {
     throw friendly('Could not work out these rankings in your browser. Try reloading; if it keeps happening, the data server may be having trouble.');
   }
 
-  let [rankings, individual, historical, upcoming, fullResults, streaks, recentActivity, rolling, meta] = instant
-    ? [instant.rankings, instant.individual, instant.historical, null, null, null, null, null, { level: isCountry ? 'country' : 'basic' }]
+  // Only what the first screen needs. State lists have no Recent activity file.
+  let [rankings, recentActivity, meta] = instant
+    ? [instant.rankings, null, { level: isCountry ? 'country' : 'basic' }]
     : await Promise.all([
       fetchJson('rankings.json', true),
-      fetchJson('individual-rankings.json', true),
-      fetchJson('historical-records.json', true),
-      fetchJson('upcoming.json'),
-      fetchJson('full-results.json'),
-      fetchJson('streaks.json'),
-      fetchJson('recent-activity.json'),
-      fetchJson('rolling-averages.json'),
+      isState ? null : fetchJson('recent-activity.json'),
       fetchJson('meta.json'),
     ]);
   mark('files downloaded and parsed');
 
-  await applyOwnName(ownNamePromise, { rankings, individual, historical, upcoming, fullResults, streaks, recentActivity, rolling });
+  const own = await ownNamePromise;
+  if (own && (rankings.people || []).some((p) => p.wcaId === own.wcaId)) ownName = own;
+  applyOwnName(rankings);
+  applyOwnName(recentActivity);
   mark('own name applied');
 
   // Groups: lay this weekend's unverified WCA Live PRs over the official rankings.
   if (store.listKind === 'group') {
     const live = await import('./live-overlay.js').catch(() => null);
-    if (live) ({ rankings, individual, recentActivity } = await live.applyLiveResults(source, { rankings, individual, recentActivity }));
+    if (live) ({ rankings, recentActivity, patchIndividual = null } = await live.applyLiveResults(source, { rankings, recentActivity }));
     mark('live results');
   }
-  store.personal = source.list?.kind === 'personal';
-  store.personalListId = source.listId;
 
+  const individual = instant ? instant.individual : null;
+  const historical = instant ? instant.historical : null;
   Object.assign(store, {
     rankings,
-    individual,
+    individual: individual && patchIndividual ? patchIndividual(individual) : individual,
     historical,
-    upcoming,
-    fullResults: fullResults || { entries: [] },
-    streaks,
+    upcoming: null,
+    fullResults: { entries: [] },
+    streaks: null,
     recentActivity,
-    // State lists have no rolling-averages.json (H2): work the tables out here, one event and
-    // format at a time, from the results already loaded. A leftover file from the first state
-    // build is ignored on purpose. Country pages load their results later (ensureCountryEntries).
-    rolling: isState && fullResults ? makeLazyRolling(() => store.fullResults.entries, rankings.people || [], rankings.events || []) : rolling,
+    rolling: null,
   });
+  store.live = { rankings, individual: store.individual, historical, streaks: null };
+  setLoader(loadFile);
+  // Instant lists and country pages have no files to fetch.
+  if (instant) markLoaded(ALL_DATA);
 
   for (const row of rankings.people || []) {
     store.people.set(row.wcaId, { name: row.name, countryIso2: row.countryIso2 });
+  }
+
+  // A saved date view recomputes from every file, and a profile list opens on a
+  // profile: both need everything before the first draw.
+  if (store.personal || (!isCountry && (loadTravel() || loadFrame()))) {
+    await ensureData(ALL_DATA);
+    mark('all files (date view or profile)');
   }
 
   if (rankings.listName) {
@@ -571,25 +696,17 @@ async function loadData() {
   populateRollingSelects();
   mark('selects and setup');
 
-  // Only the tab on screen is drawn now; the others draw when first opened.
+  // Only what is on screen is drawn now; the rest draws (and downloads) when first opened.
   setupLazyRendering();
   renderVisible();
+  renderRecentActivity(); // part of the Home tab; its file came with the rankings
   mark('visible tab drawn');
 
-  // Always-live parts: drawn up front, as before.
-  renderUpcoming();
-  renderRecentActivity();
-  renderImprovement();
-  renderConsistency();
-  if (!isCountry) renderRolling();
-  mark('live renders');
-
-  store.live = { rankings, individual, historical, streaks };
   // State lists use On This Date / Time frame too (H2). Country pages do as well, but only after
   // every result has been loaded (see the end of this function).
   if (!isCountry) restoreTimeTravel(refreshAll);
 
-  if (source.list?.kind === 'personal') enterPersonalMode();
+  if (store.personal) enterPersonalMode();
 
   // List lifecycle: tell the database an owner/member opened this list (once a day per browser).
   import('./list-activity.js').then((m) => m.recordListOpen(source)).catch(() => {});
@@ -631,23 +748,23 @@ import('./auth.js').then((m) => m.setupAuth()).catch((err) => console.warn('Logi
   ['sor-view-toggle', 'view', 'sorView', renderSor],
   ['kinch-view-toggle', 'view', 'kinchView', renderKinch],
   ['event-type-toggle', 'type', 'eventType', renderEventTable],
-  ['individual-type-toggle', 'type', 'individualType', renderIndividual],
-  ['top100-type-toggle', 'type', 'top100Type', renderTop100],
-  ['top100-view-toggle', 'view', 'top100View', renderTop100],
-  ['far-type-toggle', 'type', 'farType', renderFarCounts],
-  ['far-view-toggle', 'view', 'farView', renderFarCounts],
-  ['age-mode-toggle', 'mode', 'ageMode', renderAge],
-  ['age-format-toggle', 'type', 'ageType', renderAge],
-  ['age-active-toggle', 'active', 'ageActive', renderAge],
-  ['history-type-toggle', 'type', 'historyType', renderHistory],
-  ['streaks-mode-toggle', 'mode', 'streaksMode', renderStreaks],
-  ['streaks-event-mode-toggle', 'mode', 'streaksEventMode', renderStreaks],
-  ['streaks-type-toggle', 'type', 'streaksType', renderStreaks],
-  ['improvement-type-toggle', 'type', 'improvementType', renderImprovement],
-  ['consistency-type-toggle', 'type', 'consistencyType', renderConsistency],
-  ['podium-sort-toggle', 'sort', 'podiumSort', renderPodiums],
-  ['subx-type-toggle', 'type', 'subxType', renderSubX],
-  ['attendance-view-toggle', 'view', 'attendanceView', renderAttendance],
+  ['individual-type-toggle', 'type', 'individualType', drawIndividual],
+  ['top100-type-toggle', 'type', 'top100Type', drawTop100],
+  ['top100-view-toggle', 'view', 'top100View', drawTop100],
+  ['far-type-toggle', 'type', 'farType', drawFarCounts],
+  ['far-view-toggle', 'view', 'farView', drawFarCounts],
+  ['age-mode-toggle', 'mode', 'ageMode', drawAge],
+  ['age-format-toggle', 'type', 'ageType', drawAge],
+  ['age-active-toggle', 'active', 'ageActive', drawAge],
+  ['history-type-toggle', 'type', 'historyType', drawHistory],
+  ['streaks-mode-toggle', 'mode', 'streaksMode', drawStreaks],
+  ['streaks-event-mode-toggle', 'mode', 'streaksEventMode', drawStreaks],
+  ['streaks-type-toggle', 'type', 'streaksType', drawStreaks],
+  ['improvement-type-toggle', 'type', 'improvementType', drawImprovement],
+  ['consistency-type-toggle', 'type', 'consistencyType', drawConsistency],
+  ['podium-sort-toggle', 'sort', 'podiumSort', drawPodiums],
+  ['subx-type-toggle', 'type', 'subxType', drawSubX],
+  ['attendance-view-toggle', 'view', 'attendanceView', drawAttendance],
 ].forEach(([id, attr, key, render]) => {
   setupToggle(id, attr, (value) => {
     state[key] = value;
