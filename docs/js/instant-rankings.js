@@ -14,6 +14,7 @@
 // fails, the page falls back to the old "still being built" message.
 
 import { activeEvents, peopleFromRows, computeRankings } from './rankings-core.js';
+import { fetchPage, markPartial, unpackPeople } from './country-pages.js';
 
 const ID_RE = /^[0-9]{4}[A-Z]{4}[0-9]{2}$/;
 const ISO_RE = /^[A-Z]{2}$/;
@@ -190,6 +191,20 @@ export async function buildCountryData(source) {
   const code = String((source.list && source.list.country) || '').toUpperCase();
   if (!ISO_RE.test(code)) return null;
 
+  // Prepared by the build? Then nothing needs working out here.
+  try {
+    const rankings = markPartial(await fetchPage(code, 'top'));
+    rankings.listName = source.list.name;
+    return {
+      rankings,
+      individual: emptyIndividual([], activeEvents()),
+      historical: emptyHistorical([], activeEvents()),
+      ms: performance.now() - t0,
+    };
+  } catch (e) {
+    console.info(`No prepared page for ${code} (${e.message}); working it out here.`);
+  }
+
   const laps = [];
   const lap = (step) => laps.push({ step, at_ms: Math.round(performance.now() - t0) });
 
@@ -279,4 +294,16 @@ export async function buildCountryData(source) {
     historical: emptyHistorical([], events),
     ms: performance.now() - t0,
   };
+}
+
+// Everyone on a prepared country page, for whatever the top 250 can't answer.
+export async function loadCountryRankings(source) {
+  const code = source.list.country;
+  const file = await fetchPage(code, 'people');
+  const events = activeEvents().filter((e) => file.events.includes(e.id));
+  const rankings = computeRankings(unpackPeople(file, code), events);
+  rankings.generatedAt = file.generatedAt;
+  rankings.dataFetchedAt = file.generatedAt;
+  rankings.listName = source.list.name;
+  return rankings;
 }
