@@ -40,6 +40,7 @@ export function renderEventTable() {
       key: 'solves',
       label: 'Solves',
       value: (r) => {
+        if (!store.individual) return '…';
         const b = store.individual.breakdowns?.[r.wcaId]?.[event.id]?.average;
         if (!b || !b.solves) return '<span class="empty-note">—</span>';
         return `<span class="solves-cell">${solvesText(b.solves)}</span>`;
@@ -50,6 +51,7 @@ export function renderEventTable() {
     key: 'achievedAt',
     label: 'Achieved at',
     value: (r) => {
+      if (!store.individual) return '…';
       const b = store.individual.breakdowns?.[r.wcaId]?.[event.id]?.[effectiveType];
       if (!b) return '<span class="empty-note">—</span>';
       return `<span class="solves-cell">${compText(b) || '—'}</span>`;
