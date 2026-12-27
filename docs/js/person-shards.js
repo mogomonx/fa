@@ -1,10 +1,10 @@
-// One person's full results, read from the shared files the build makes
-// (scripts/build-person-shards.py): pages/<cc>/people/<shard>.json.gz on R2.
+// One person's full results, read from the shared files the build makes for everyone
+// (scripts/build-world-profiles.py): pages/people/<shard>.json.gz on R2.
 import { fetchPage } from './country-pages.js';
 
-const SHARDS = 128; // KEEP IN SYNC with build-person-shards.py
+const SHARDS = 4096; // KEEP IN SYNC with build-world-profiles.py
 
-// FNV-1a, the same as shard_of() in build-person-shards.py.
+// FNV-1a, the same as shard_of() in build-world-profiles.py.
 export function shardOf(wcaId) {
   let h = 2166136261;
   for (let i = 0; i < wcaId.length; i++) h = Math.imul(h ^ wcaId.charCodeAt(i), 16777619) >>> 0;
@@ -12,23 +12,29 @@ export function shardOf(wcaId) {
 }
 
 // Turns a person's compact rows into the same entries full-results.json holds.
+// `name` is the name the page shows for them; without one, the official name is used.
 export function entriesFor(shard, wcaId, name) {
-  return (shard.people[wcaId] || []).map(([eventId, competitionId, round, pos, single, average, attempts]) => {
+  const person = shard.people[wcaId];
+  if (!person) return [];
+  const [officialName, , , rows] = person;
+  return rows.map(([event, competitionId, round, pos, single, average, attempts]) => {
     const [competitionName, date] = shard.competitions[competitionId] || [competitionId, null];
     const [roundName, roundRank] = shard.rounds[round] || [null, null];
-    return { wcaId, name, eventId, competitionId, competitionName, date, round, roundName, roundRank, pos, single, average, attempts };
+    return {
+      wcaId, name: name || officialName, eventId: shard.events[event],
+      competitionId, competitionName, date, round, roundName, roundRank, pos, single, average, attempts,
+    };
   });
 }
 
 const cache = new Map();
 
-export async function loadPerson(countryIso2, wcaId, name) {
+export async function loadPerson(wcaId, name) {
   const n = shardOf(wcaId);
-  const key = `${countryIso2}/${n}`;
-  if (!cache.has(key)) {
-    const request = fetchPage(countryIso2, `people/${n}`);
-    request.catch(() => cache.delete(key)); // a failed load can be tried again
-    cache.set(key, request);
+  if (!cache.has(n)) {
+    const request = fetchPage('people', String(n)); // fetches pages/people/<n>.json.gz
+    request.catch(() => cache.delete(n)); // a failed load can be tried again
+    cache.set(n, request);
   }
-  return entriesFor(await cache.get(key), wcaId, name);
+  return entriesFor(await cache.get(n), wcaId, name);
 }
