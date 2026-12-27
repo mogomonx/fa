@@ -46,7 +46,7 @@ export async function renderCountryProfile(wcaId, country, stillWanted) {
   await ensureData(['fullRankings']); // official ranks for everyone, not just the top 250
   const person = store.people.get(wcaId);
   const name = person ? person.name : wcaId;
-  const all = await loadPerson(country, wcaId, name);
+  const all = await loadPerson(wcaId, name);
   if (!stillWanted()) return;
 
   const { rankings } = store;
