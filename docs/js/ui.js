@@ -1,5 +1,6 @@
 import { store, state } from './store.js';
 import { eventIcon } from './icons.js';
+import { ensureData } from './data.js';
 
 // ---------- Escaping ----------
 
@@ -22,11 +23,16 @@ function pageSize() {
 
 // draw(to) must draw the rows not yet drawn, up to index `to` (exclusive).
 // container.__position marks tables whose first column is numbered by addPositionColumn().
-function paginate(container, total, draw) {
+// rows.fullLength (prepared country pages) means only the first rows are here: asking for
+// more fetches everyone, which redraws the table, and then reveals what was asked for.
+function paginate(container, rows, draw) {
   const limit = pageSize();
+  const total = rows.length;
+  const full = Math.max(total, rows.fullLength || 0);
   let shown = Math.min(total, limit);
   draw(shown);
-  if (total <= limit) return;
+  container.__loadFull = full > total ? () => ensureData(['fullRankings']) : null;
+  if (full <= shown) return;
 
   const bar = document.createElement('div');
   bar.className = 'more-bar';
@@ -43,8 +49,8 @@ function paginate(container, total, draw) {
   bar.append(note, moreBtn, allBtn);
 
   const sync = () => {
-    if (shown >= total) bar.remove();
-    else note.textContent = `Showing ${shown.toLocaleString()} of ${total.toLocaleString()}`;
+    if (shown >= full) bar.remove();
+    else note.textContent = `Showing ${shown.toLocaleString()} of ${full.toLocaleString()}`;
   };
   const reveal = (to) => {
     to = Math.min(total, to);
@@ -54,9 +60,23 @@ function paginate(container, total, draw) {
     if (container.__position) addPositionColumn(container.id);
     sync();
   };
+  const ask = (to) => {
+    if (!container.__loadFull) {
+      reveal(to);
+      return;
+    }
+    note.textContent = 'Loading everyone…';
+    container.__loadFull()
+      .then(() => container.__reveal?.(to))
+      .catch((err) => {
+        console.warn('Could not load the rest:', err);
+        note.textContent = 'Could not load the rest. Try again.';
+      });
+  };
 
-  moreBtn.addEventListener('click', () => reveal(shown + limit));
-  allBtn.addEventListener('click', () => reveal(total));
+  moreBtn.addEventListener('click', () => ask(shown + limit));
+  allBtn.addEventListener('click', () => ask(Infinity));
+  container.__reveal = reveal;
   container.__showAll = () => reveal(total);
   container.appendChild(bar);
   sync();
@@ -80,6 +100,8 @@ export function medalRowClass(rank) {
 export function renderTable(container, rows, columns) {
   container.__position = false;
   container.__showAll = null;
+  container.__reveal = null;
+  container.__loadFull = null;
   if (!rows || rows.length === 0) {
     container.innerHTML = '<p class="empty-note">No results yet.</p>';
     return;
@@ -99,7 +121,7 @@ export function renderTable(container, rows, columns) {
   container.appendChild(wrap);
 
   let drawn = 0;
-  paginate(container, rows.length, (to) => {
+  paginate(container, rows, (to) => {
     const frag = document.createDocumentFragment();
     for (; drawn < to; drawn++) {
       const row = rows[drawn];
@@ -139,6 +161,8 @@ function eventColumnsFor(rows) {
 export function renderDetailedTable(container, rows, totalKey, totalLabel, formatCell, formatTotal) {
   container.__position = false;
   container.__showAll = null;
+  container.__reveal = null;
+  container.__loadFull = null;
   if (!rows || rows.length === 0) {
     container.innerHTML = '<p class="empty-note">No results yet.</p>';
     return;
@@ -162,7 +186,7 @@ export function renderDetailedTable(container, rows, totalKey, totalLabel, forma
   container.appendChild(table);
 
   let drawn = 0;
-  paginate(container, rows.length, (to) => {
+  paginate(container, rows, (to) => {
     const frag = document.createDocumentFragment();
     for (; drawn < to; drawn++) {
       const row = rows[drawn];
@@ -325,6 +349,14 @@ function tableContainerToCsv(containerId) {
 }
 
 export function downloadCsv(containerId, filename) {
+  // A cut table has to fetch everyone first, or the export would stop at the top rows.
+  const loadFull = document.getElementById(containerId)?.__loadFull;
+  if (loadFull) {
+    loadFull()
+      .then(() => downloadCsv(containerId, filename))
+      .catch((err) => console.warn('Could not load the rest for the export:', err));
+    return;
+  }
   const csv = tableContainerToCsv(containerId);
   if (!csv) return;
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
