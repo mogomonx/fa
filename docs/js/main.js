@@ -252,9 +252,13 @@ let countryEntriesPromise = null;
 
 function ensureCountryEntries() {
   if (!countryEntriesPromise) {
-    const live = store.live?.rankings || store.rankings;
-    countryEntriesPromise = import('./country-results.js')
-      .then((m) => m.loadCountryEntries({ country: source.list.country, events: live.events || [], people: live.people || [] }))
+    let live;
+    countryEntriesPromise = ensureData(['fullRankings'])
+      .then(() => import('./country-results.js'))
+      .then((m) => {
+        live = store.live.rankings;
+        return m.loadCountryEntries({ country: source.list.country, events: live.events || [], people: live.people || [] });
+      })
       .then((entries) => {
         store.fullResults = { entries };
         store.rolling = makeLazyRolling(() => store.fullResults.entries, live.people || [], live.events || []);
@@ -415,7 +419,10 @@ const NEEDS = {
   podiums: ['fullResults'],
   subx: ['fullResults'],
   attendance: ['fullResults'],
-  prwhatif: ['individual'],
+  h2h: ['fullRankings'],
+  nemesis: ['fullRankings'],
+  whatif: ['fullRankings'],
+  prwhatif: ['individual', 'fullRankings'],
   rolling: ['rolling'],
   upcoming: ['upcoming'],
   improvement: ['fullResults'],
@@ -571,6 +578,17 @@ const DATE_VIEW_KEYS = new Set(['individual', 'historical', 'streaks']); // also
 let patchIndividual = null; // adds live results' solves once individual-rankings.json is here
 
 async function loadFile(key) {
+  // Prepared country pages open on the top 250 of each table; this swaps in everyone.
+  if (key === 'fullRankings') {
+    const m = await import('./instant-rankings.js');
+    const full = await m.loadCountryRankings(source);
+    store.rankings = full;
+    store.live.rankings = full;
+    for (const row of full.people) store.people.set(row.wcaId, { name: row.name, countryIso2: row.countryIso2 });
+    refreshAll();
+    return;
+  }
+
   // State lists have no rolling-averages.json (H2): work the tables out from the full results,
   // one event and format at a time. A leftover file from the first state build is ignored.
   if (key === 'rolling' && store.listKind === 'state') {
@@ -593,6 +611,16 @@ async function loadFile(key) {
   if (key === 'individual') populateEventSelect('individual-event-select', data.events, 'individualEventId', drawIndividual);
   if (key === 'streaks' && data) populateEventSelect('streaks-event-select', data.events, 'streaksEventId', drawStreaks);
   console.info(`Fetched ${FILES[key]} in ${Math.round(performance.now() - t0)} ms`);
+}
+
+// The name search on a prepared country page: fetch everyone once it is clicked into.
+function searchEveryone() {
+  const input = document.getElementById('profile-search');
+  input.addEventListener('focus', () => {
+    ensureData(['fullRankings'])
+      .then(() => input.dispatchEvent(new Event('input')))
+      .catch((err) => console.warn('Could not load every name:', err));
+  });
 }
 
 async function loadData() {
@@ -663,6 +691,7 @@ async function loadData() {
   setLoader(loadFile);
   // Instant lists and country pages have no files to fetch.
   if (instant) markLoaded(ALL_DATA);
+  if (!rankings.partial) markLoaded(['fullRankings']);
 
   for (const row of rankings.people || []) {
     store.people.set(row.wcaId, { name: row.name, countryIso2: row.countryIso2 });
@@ -693,6 +722,7 @@ async function loadData() {
   populateSelects();
   setupImprovementDates();
   setupProfileSearch();
+  if (rankings.partial) searchEveryone();
   populateRollingSelects();
   mark('selects and setup');
 
