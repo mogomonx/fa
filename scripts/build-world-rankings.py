@@ -18,6 +18,7 @@ a rank, and tied people are listed in WCA ID order.
 
 Only pages that changed are written: PREVIOUS_MANIFEST (a JSON file of path -> hash from the
 last upload, may be missing) is compared, and <PAGES_DIR>/rank-manifest.json is the new one.
+Also writes <PAGES_DIR>/people-bests.ndjson for build-world-totals.js.
 If the Australia page files are there (build/pages/au/top.json.gz), the two are compared.
 """
 import csv
@@ -168,7 +169,27 @@ def main():
         json.dump(manifest, f, separators=(",", ":"))
     print(f"RANKINGS: {len(regions)} regions, {len(manifest):,} pages, {written:,} changed")
 
+    export_people(con)
     check(con)
+
+
+def export_people(con):
+    """Everyone's bests, one person per line, for build-world-totals.js."""
+    path = os.path.join(PAGES_DIR, "people-bests.ndjson")
+    con.execute(f"""
+        COPY (
+            SELECT wca_id, any_value(name) AS name, any_value(iso2) AS iso2,
+                   any_value(continent) AS continent,
+                   list({{'e': event_id, 's': single, 'a': average}}) AS bests
+            FROM (SELECT wca_id, event_id, any_value(name) AS name, any_value(iso2) AS iso2,
+                         any_value(continent) AS continent,
+                         min(best) FILTER (WHERE kind = 'single') AS single,
+                         min(best) FILTER (WHERE kind = 'average') AS average
+                  FROM ranked GROUP BY wca_id, event_id)
+            GROUP BY wca_id
+            ORDER BY wca_id
+        ) TO '{path}' (FORMAT JSON)
+    """)
 
 
 def check(con):
