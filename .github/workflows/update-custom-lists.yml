@@ -314,6 +314,20 @@ jobs:
           node scripts/upload-lists.js --level=full $SLUGS $STATE_SLUGS
           node scripts/mark-lists.js --level=full $SLUGS $STATE_SLUGS
 
+      # State pages are public and are served from R2 (scripts/upload-lists.js stages them).
+      # Not continue-on-error: if this fails the pages would keep showing the old R2 copy,
+      # so the run should go red.
+      - name: Copy state pages to R2
+        if: ${{ !cancelled() }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          [ -d build/publish ] || { echo "No state files this run."; exit 0; }
+          aws s3 cp build/publish/ s3://wca-parquet-data/pages/ --recursive \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
       # Brand-new lists get their Upcoming data from a separate workflow, so this
       # run is not held up by the 9-minute scan. Failing to start it is harmless:
       # update-upcoming.yml also runs daily.
