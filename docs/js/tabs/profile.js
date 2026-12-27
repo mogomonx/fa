@@ -12,11 +12,20 @@ const WCA_ID_RE = /^[0-9]{4}[A-Z]{4}[0-9]{2}$/;
 
 let wanted = null; // the latest profile asked for
 
+// Country pages with per-person result files (COUNTRY_PAGES in the workflow).
+const PROFILE_COUNTRIES = new Set(['AU']);
+
+function pageCountry() {
+  const match = /^country-([a-z]{2})$/i.exec(new URLSearchParams(location.search).get('list') || '');
+  return match ? match[1].toUpperCase() : null;
+}
+
 export function showProfile(wcaId) {
   // The id usually comes from a data-wcaid attribute in the page, so check its shape first.
   if (!WCA_ID_RE.test(String(wcaId))) return;
-  // Country pages have no full results yet, so there is no profile to show: open the WCA profile instead.
-  if (store.listKind === 'country') {
+  // A country page without result files has no profile to show: open the WCA profile instead.
+  const country = store.listKind === 'country' ? pageCountry() : null;
+  if (store.listKind === 'country' && !PROFILE_COUNTRIES.has(country)) {
     window.open(`https://www.worldcubeassociation.org/persons/${wcaId}`, '_blank', 'noopener');
     return;
   }
@@ -25,6 +34,10 @@ export function showProfile(wcaId) {
     state.previousTab = activeTab.dataset.tab;
   }
   wanted = wcaId;
+  if (country) {
+    showCountryProfile(wcaId, country);
+    return;
+  }
   if (hasData(PROFILE_DATA)) {
     renderProfile(wcaId);
     showPanel('profile');
@@ -40,6 +53,19 @@ export function showProfile(wcaId) {
     .catch((err) => {
       console.error('Could not load the profile data:', err);
       if (wanted === wcaId) container.innerHTML = '<p class="empty-note">Could not load this profile. Go back and try again.</p>';
+    });
+}
+
+function showCountryProfile(wcaId, country) {
+  const container = document.getElementById('profile-content');
+  container.innerHTML = '<p class="empty-note">Loading profile…</p>';
+  showPanel('profile');
+  import('./country-profile.js')
+    .then((m) => m.renderCountryProfile(wcaId, country, () => wanted === wcaId))
+    .catch((err) => {
+      console.error('Could not load the profile data:', err);
+      if (wanted !== wcaId) return;
+      container.innerHTML = `<p class="empty-note">Could not load this profile. <a href="https://www.worldcubeassociation.org/persons/${wcaId}" target="_blank" rel="noopener">See it on the WCA site</a>.</p>`;
     });
 }
 
@@ -79,7 +105,7 @@ const num = (v) => (v == null ? '—' : v);
 // Records table laid out like the WCA profile, symmetric around the results:
 // NR | CR | WR | group rank | SINGLE || AVERAGE | group rank | WR | CR | NR
 // A personal profile has no group, so the "group rank" columns are left out.
-function recordsTableHtml(wcaId, personal) {
+export function recordsTableHtml(wcaId, personal) {
   const rows = store.rankings.events
     .map((event) => {
       const s = (event.single || []).find((r) => r.wcaId === wcaId);
@@ -322,10 +348,10 @@ function setupProfileRankings(events) {
 
 // Finds the result a PR came from: same person, event and date, and the
 // same formatted value (falls back to the only candidate that day).
-function findPrEntry(wcaId, pr, eventDef) {
+function findPrEntry(wcaId, pr, eventDef, entries) {
   if (!pr.date) return null;
   const field = pr.type === 'single' ? 'single' : 'average';
-  const sameDay = (store.fullResults.entries || []).filter(
+  const sameDay = entries.filter(
     (e) => e.wcaId === wcaId && e.eventId === pr.eventId && e.date === pr.date && e[field] != null && e[field] > 0
   );
   return (
@@ -335,12 +361,12 @@ function findPrEntry(wcaId, pr, eventDef) {
 }
 
 // Own PRs, oldest first. Averages also show their competition and five solves.
-function prAgeRowsHtml(wcaId) {
-  return (store.individual.prAges || [])
+export function prAgeRowsHtml(wcaId, prAges = store.individual.prAges || [], entries = store.fullResults.entries || []) {
+  return prAges
     .filter((r) => r.wcaId === wcaId)
     .map((r) => {
       const eventDef = store.rankings.events.find((e) => e.id === r.eventId);
-      const entry = findPrEntry(wcaId, r, eventDef);
+      const entry = findPrEntry(wcaId, r, eventDef, entries);
       const comp = entry ? esc(entry.competitionName || entry.competitionId) : '—';
       const solves = r.type === 'average' ? (entry ? solvesCell(entry.attempts, eventDef) : '—') : '—';
       return `
@@ -359,12 +385,12 @@ function prAgeRowsHtml(wcaId) {
 // One event's results for the profile, grouped by competition (each
 // competition gets a heading with its round(s) under it) -- mirrors how a
 // WCA profile groups results.
-function renderProfileResultsForEvent(wcaId, eventId) {
+export function renderProfileResultsForEvent(wcaId, eventId, allEntries = store.fullResults.entries || []) {
   const container = document.getElementById('profile-results-content');
   if (!container) return;
   const eventDef = store.rankings.events.find((e) => e.id === eventId);
 
-  const entries = (store.fullResults.entries || [])
+  const entries = allEntries
     .filter((e) => e.wcaId === wcaId && e.eventId === eventId)
     .slice()
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -435,11 +461,11 @@ function solvesCell(attempts, event) {
 
 // A person's official average next to their best rolling average of the
 // chosen format, for every event.
-function renderProfileRolling(wcaId, formatKey) {
+export function renderProfileRolling(wcaId, formatKey, rolling = store.rolling) {
   const container = document.getElementById('profile-rolling-content');
-  if (!store.rolling) return;
+  if (!rolling) return;
 
-  const rows = store.rolling.events
+  const rows = rolling.events
     .map((event) => {
       const rollingRow = (event.byFormat[formatKey] || []).find((r) => r.wcaId === wcaId);
       if (!rollingRow) return null;
