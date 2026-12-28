@@ -27,6 +27,8 @@
   #world-tables:not([hidden]), #world-profile:not([hidden]) { animation: world-in 0.35s ease-out; }
   @keyframes world-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
   @media (prefers-reduced-motion: reduce) { #world-tables, #world-profile { animation: none !important; } }
+  .world-map .states path { fill: var(--accent-dim); stroke: var(--bg); stroke-width: 1.5; }
+  .world-map .states path:hover { fill: var(--accent); }
 </style>
 </head>
 <body>
@@ -59,7 +61,17 @@
           <button type="button" class="toggle-btn" data-type="average">Average</button>
         </div>
       </div>
-      <select id="world-stat" aria-label="Stat" hidden></select>
+      <div class="stat-list" id="world-stat-list" hidden></div>
+      <div id="world-stat-head" hidden>
+        <div class="stat-toolbar"><a class="back-link" id="world-stat-back" href="#">← All statistics</a>
+          <button type="button" class="csv-btn" id="stat-random">Random statistic</button></div>
+        <h2 id="world-stat-title"></h2>
+        <p class="board-note" id="world-stat-desc"></p>
+        <div class="toggle" id="world-mode">
+          <button type="button" class="toggle-btn" data-mode="best">Best ever</button>
+          <button type="button" class="toggle-btn" data-mode="current">Current</button>
+        </div>
+      </div>
       <div class="event-picker" id="world-events"></div>
       <div id="world-content"></div>
       <p><button type="button" class="csv-btn" id="world-more" hidden>Show more</button></p>
