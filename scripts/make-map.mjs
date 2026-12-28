@@ -73,5 +73,19 @@ for (const [name, [w, s, e, n]] of Object.entries(CONTINENTS)) {
 const [[x0, y0], [x1, y1]] = path.bounds({ type: 'Sphere' });
 // The world view leaves Antarctica's empty strip off the bottom.
 const world = asBox([x0, y0, x1, Math.min(y1, projection([11, -58])[1])]);
-fs.writeFileSync('docs/map-data.json', JSON.stringify({ world, continents, countries: out }));
+// State outlines, for countries with state rankings (also Natural Earth).
+const ADMIN1 = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_50m_admin_1_states_provinces.geojson';
+const STATE_CODES = { au: ['nsw', 'vic', 'qld', 'wa', 'sa', 'tas', 'act', 'nt'] };
+const admin1 = await (await fetch(ADMIN1)).json();
+const states = {};
+for (const [country, codes] of Object.entries(STATE_CODES)) {
+  states[country] = codes.map((code) => {
+    const f = admin1.features.find((s) => s.properties.iso_3166_2 === `${country.toUpperCase()}-${code.toUpperCase()}`);
+    if (!f) throw new Error(`No outline for ${country}-${code}`);
+    // The ACT is drawn last so it sits on top of New South Wales.
+    return { c: code, name: f.properties.name, d: path(f), box: asBox(grow(null, path.bounds(f))) };
+  }).sort((a, b) => (a.c === 'act') - (b.c === 'act'));
+}
+
+fs.writeFileSync('docs/map-data.json', JSON.stringify({ world, continents, countries: out, states }));
 console.log(`${out.length} countries, ${(fs.statSync('docs/map-data.json').size / 1024).toFixed(0)} KB`);
