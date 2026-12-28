@@ -7,6 +7,7 @@
 //   #<region>/kinch                           #person/<WCA ID>
 import { fetchPage } from './country-pages.js';
 import { loadShard, entriesFor } from './person-shards.js';
+import { searchKey, matches } from './search-core.js';
 import { activeEvents, SINGLE_ONLY_EVENTS } from './rankings-core.js';
 import { eventIcon } from './icons.js';
 import { formatDate, formatResultLike, flagEmoji, kinchColor, placementSuffix } from './format.js';
@@ -251,11 +252,57 @@ async function drawProfile(wcaId) {
   }
 }
 
+// ---------- name search ----------
+
+let searching = 0;
+let typingTimer = null;
+
+const clearSearch = () => {
+  searching++;
+  clearTimeout(typingTimer);
+  $('world-search').value = '';
+  $('world-search-results').innerHTML = '';
+};
+
+async function search() {
+  const mine = ++searching;
+  const query = $('world-search').value.trim();
+  const box = $('world-search-results');
+  const note = (text) => { box.innerHTML = `<p class="empty-note">${text}</p>`; };
+  const item = ([wcaId, name, iso2]) => {
+    const flag = flagEmoji(iso2);
+    return `<a class="search-result-item" href="#person/${esc(wcaId)}">${flag ? flag + ' ' : ''}${esc(name)} <span class="dim">${esc(wcaId)}</span></a>`;
+  };
+
+  if (/^[0-9]{4}[a-z]{4}[0-9]{2}$/i.test(query)) {
+    box.innerHTML = item([query.toUpperCase(), 'Open profile', null]);
+    return;
+  }
+  const wanted = searchKey(query);
+  if (!wanted) {
+    if (query) note('Type at least two letters.');
+    else box.innerHTML = '';
+    return;
+  }
+  try {
+    const bucket = await load('search', String(wanted.bucket));
+    if (mine !== searching) return;
+    const found = matches(bucket[wanted.key] || [], query);
+    if (found.length) box.innerHTML = found.map(item).join('');
+    else note('No one found.');
+  } catch (err) {
+    if (mine !== searching) return;
+    console.error(err);
+    note('Search is not available right now.');
+  }
+}
+
 // ---------- start ----------
 
 function draw() {
   const next = readHash();
   const profile = 'person' in next;
+  clearSearch();
   $('world-tables').hidden = profile;
   $('world-profile').hidden = !profile;
   if (profile) {
@@ -302,6 +349,10 @@ async function start() {
   });
   $('world-more').addEventListener('click', () => { shownPages++; drawTable(); });
   window.addEventListener('hashchange', draw);
+  $('world-search').addEventListener('input', () => {
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(search, 150);
+  });
   draw();
 }
 
