@@ -244,6 +244,21 @@ jobs:
           aws s3 cp build/world/search/ s3://wca-parquet-data/pages/search/ --recursive --only-show-errors \
             --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
 
+      # Misc tables for world.html (scripts/build-world-stats.py).
+      - name: Build and upload world stats
+        if: steps.mode.outputs.mode != 'pending' && steps.convert.outcome == 'success'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          aws configure set default.s3.max_concurrent_requests 50
+          PARQUET_DIR=build/parquet WCA_EXPORT_DIR=/tmp/wca-export python scripts/build-world-stats.py
+          aws s3 cp build/world/stats/ s3://wca-parquet-data/pages/stats/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
       # Daily: personal bests + official ranks for finished lists, read from the Parquet files
       # made a moment ago. If the conversion did not succeed (or the extractor fails), the WCA
       # API (fetch.js) is used instead. !cancelled() so a failed export download above does not
