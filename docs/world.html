@@ -10,9 +10,10 @@
 <style>
   .world-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
   .world-head { margin: 1rem 0; }
-  #world-search { width: 100%; box-sizing: border-box; margin-bottom: 0.75rem; }
-  .map-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.75rem; }
-  .map-go { border-color: var(--accent); color: var(--accent); }
+  #world-search { width: 100%; max-width: 400px; box-sizing: border-box; margin-bottom: 0.75rem; background: var(--panel); color: var(--text); border: 1px solid var(--panel-border); border-radius: 8px; padding: 0.6rem 0.9rem; font-size: 0.95rem; }
+  .map-bar { justify-content: center; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.75rem; }
+  .map-bar strong { flex-basis: 100%; text-align: center; font-size: 1.3rem; order: -2; }
+  .map-go { order: -1; flex-basis: 100%; max-width: 20rem; font-size: 1.15rem; font-weight: 600; padding: 0.8rem; background: var(--accent); border-color: var(--accent); color: var(--bg); }
   .world-map { display: block; width: 100%; aspect-ratio: 9 / 4.5; max-height: 75vh; background: var(--bg); border: 1px solid var(--panel-border); border-radius: 8px; touch-action: manipulation; }
   .world-map path, .world-map circle { fill: var(--panel); stroke: var(--text); stroke-opacity: 0.25; stroke-width: 1; vector-effect: non-scaling-stroke; transition: fill 0.2s, opacity 0.4s; }
   .world-map .has-results { fill: var(--accent-dim); stroke-opacity: 0.7; stroke-width: 0.5; cursor: pointer; }
@@ -30,6 +31,7 @@
 </head>
 <body>
   <main class="container">
+    <p><a href="home.html">Site home</a></p>
     <h1 class="world-head" id="world-title">World rankings</h1>
     <p class="board-note" id="world-updated"></p>
 
@@ -43,19 +45,21 @@
     </div>
 
     <div id="world-tables" hidden>
-      <p><a id="world-to-map" href="#map">← Map</a></p>
+      <p><a id="world-to-map" href="#map">← Map</a> · <button type="button" class="csv-btn" id="world-pin"></button></p>
       <div class="world-bar">
         <select id="world-region" aria-label="Region"></select>
         <div class="toggle" id="world-view">
           <button type="button" class="toggle-btn" data-view="rank">Rankings</button>
           <button type="button" class="toggle-btn" data-view="sor">Sum of Ranks</button>
           <button type="button" class="toggle-btn" data-view="kinch">Kinch</button>
+          <button type="button" class="toggle-btn" data-view="misc">Misc</button>
         </div>
         <div class="toggle" id="world-type">
           <button type="button" class="toggle-btn" data-type="single">Single</button>
           <button type="button" class="toggle-btn" data-type="average">Average</button>
         </div>
       </div>
+      <select id="world-stat" aria-label="Stat" hidden></select>
       <div class="event-picker" id="world-events"></div>
       <div id="world-content"></div>
       <p><button type="button" class="csv-btn" id="world-more" hidden>Show more</button></p>
