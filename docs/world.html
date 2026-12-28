@@ -10,12 +10,16 @@
 <style>
   .world-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
   .world-head { margin: 1rem 0; }
+  #world-search { width: 100%; box-sizing: border-box; margin-bottom: 0.75rem; }
 </style>
 </head>
 <body>
   <main class="container">
     <h1 class="world-head" id="world-title">World rankings</h1>
     <p class="board-note" id="world-updated"></p>
+
+    <input type="text" id="world-search" placeholder="Find anyone by name or WCA ID..." autocomplete="off" aria-label="Find anyone by name or WCA ID">
+    <div class="search-results" id="world-search-results"></div>
 
     <div id="world-tables">
       <div class="world-bar">
