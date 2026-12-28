@@ -11,6 +11,21 @@
   .world-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
   .world-head { margin: 1rem 0; }
   #world-search { width: 100%; box-sizing: border-box; margin-bottom: 0.75rem; }
+  .map-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.75rem; }
+  .map-go { border-color: var(--accent); color: var(--accent); }
+  .world-map { display: block; width: 100%; aspect-ratio: 9 / 4.5; max-height: 75vh; background: var(--bg); border: 1px solid var(--panel-border); border-radius: 8px; touch-action: manipulation; }
+  .world-map path, .world-map circle { fill: var(--panel); stroke: var(--text); stroke-opacity: 0.25; stroke-width: 1; vector-effect: non-scaling-stroke; transition: fill 0.2s, opacity 0.4s; }
+  .world-map .has-results { fill: var(--accent-dim); stroke-opacity: 0.7; stroke-width: 0.5; cursor: pointer; }
+  .world-map .has-states { stroke: #38bdf8; stroke-opacity: 1; stroke-width: 2.5; }
+  .world-map .away { opacity: 0.25; }
+  @media (max-width: 600px) { .world-map { aspect-ratio: 1 / 1; } }
+  .world-map[data-level="world"] circle { display: none; }
+  .world-map[data-level="world"] g:not([data-continent=""]):hover .has-results,
+  .world-map:not([data-level="world"]) g:not(.away) .has-results:hover,
+  .world-map .chosen { fill: var(--accent); }
+  #world-tables:not([hidden]), #world-profile:not([hidden]) { animation: world-in 0.35s ease-out; }
+  @keyframes world-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { #world-tables, #world-profile { animation: none !important; } }
 </style>
 </head>
 <body>
@@ -21,7 +36,14 @@
     <input type="text" id="world-search" placeholder="Find anyone by name or WCA ID..." autocomplete="off" aria-label="Find anyone by name or WCA ID">
     <div class="search-results" id="world-search-results"></div>
 
-    <div id="world-tables">
+    <div id="world-map" hidden>
+      <div class="map-bar" id="map-bar"></div>
+      <div id="map-box"><p class="empty-note">Loading the map…</p></div>
+      <p class="board-note">Choose a continent, then a country. A blue outline means there are state rankings too.</p>
+    </div>
+
+    <div id="world-tables" hidden>
+      <p><a id="world-to-map" href="#map">← Map</a></p>
       <div class="world-bar">
         <select id="world-region" aria-label="Region"></select>
         <div class="toggle" id="world-view">
