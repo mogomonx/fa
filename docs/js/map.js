@@ -2,8 +2,8 @@
 // Outlines are in map-data.json (scripts/make-map.mjs); which continent a country is in, and
 // who has competitors, come from the rankings index, so they follow the WCA.
 
-// Countries with state rankings. Their page offers both.
-const WITH_STATES = { au: 'states.html' };
+// A state's rankings are an ordinary list page.
+const stateUrl = (country, state) => `index.html?list=state-${country}-${state}`;
 const SVG = 'http://www.w3.org/2000/svg';
 const ZOOM_MS = 650;
 
@@ -37,7 +37,7 @@ export async function createMap({ box, bar, index, regionName, open }) {
   for (const country of data.countries) {
     const continent = continentOf[country.c] || '';
     const group = groupFor(continent);
-    const classes = [index.regions[country.c] ? 'has-results' : '', WITH_STATES[country.c] ? 'has-states' : ''].join(' ').trim();
+    const classes = [index.regions[country.c] ? 'has-results' : '', data.states?.[country.c] ? 'has-states' : ''].join(' ').trim();
     const shape = add(group, 'path', { d: country.d, 'data-country': country.c, class: classes });
     add(shape, 'title', {}).textContent = regionName(country.c);
     // Very small countries also get a dot that can be tapped.
@@ -46,6 +46,17 @@ export async function createMap({ box, bar, index, regionName, open }) {
       dots.push(add(group, 'circle', { cx: x + w / 2, cy: y + h / 2, 'data-country': country.c, class: classes }));
       add(dots[dots.length - 1], 'title', {}).textContent = regionName(country.c);
     }
+  }
+
+  // State outlines sit above their country and only show once it has been zoomed into.
+  const stateLayers = new Map();
+  for (const [country, states] of Object.entries(data.states || {})) {
+    const layer = add(svg, 'g', { class: 'states', display: 'none' });
+    for (const s of states) {
+      const shape = add(layer, 'path', { d: s.d, 'data-state': s.c, 'data-of': country, class: 'has-results' });
+      add(shape, 'title', {}).textContent = s.name;
+    }
+    stateLayers.set(country, layer);
   }
 
   let view = [...data.world];
@@ -108,10 +119,16 @@ export async function createMap({ box, bar, index, regionName, open }) {
     title.textContent = country ? regionName(country) : continent ? regionName(continent) : 'World';
     parts.push(title);
     parts.push(button(country ? `Go to ${regionName(country)} rankings` : 'Go', () => open(country || continent || 'world'), true));
-    if (country && WITH_STATES[country]) {
-      parts.push(button('State rankings', () => { location.href = WITH_STATES[country]; }, true));
-    }
     // The same choices as a list, for places too small to tap.
+    const states = country && data.states?.[country];
+    if (states) {
+      const pickState = document.createElement('select');
+      pickState.setAttribute('aria-label', 'Choose a state');
+      pickState.add(new Option('Choose a state…', ''));
+      for (const s of states) pickState.add(new Option(s.name, s.c));
+      pickState.addEventListener('change', () => pickState.value && openState(country, pickState.value));
+      parts.push(pickState);
+    }
     const select = document.createElement('select');
     select.setAttribute('aria-label', continent ? 'Choose a country' : 'Choose a continent');
     const names = continent
@@ -124,11 +141,17 @@ export async function createMap({ box, bar, index, regionName, open }) {
     bar.replaceChildren(...parts);
   }
 
+  async function openState(country, code) {
+    const state = data.states[country].find((s) => s.c === code);
+    await zoomTo(framed(state.box, 1.3));
+    location.href = stateUrl(country, code);
+  }
+
   // Choosing a country zooms to it, then opens it (or offers a choice where it has states).
   async function pick({ continent, country }) {
     if (!country) {
       location.hash = `#map/${continent}`;
-    } else if (WITH_STATES[country]) {
+    } else if (data.states?.[country]) {
       location.hash = `#map/${continent}/${country}`;
     } else {
       const shape = countries.get(country);
@@ -138,6 +161,11 @@ export async function createMap({ box, bar, index, regionName, open }) {
   }
 
   svg.addEventListener('click', (e) => {
+    const state = e.target.closest('[data-state]');
+    if (state) {
+      openState(state.dataset.of, state.dataset.state);
+      return;
+    }
     const target = e.target.closest('[data-country]');
     if (!target) return;
     const country = target.dataset.country;
@@ -148,6 +176,8 @@ export async function createMap({ box, bar, index, regionName, open }) {
   });
 
   setView(view);
+  // Coming back from a state page with the Back button, redraw where the address says.
+  window.addEventListener('pageshow', (e) => e.persisted && current.country && setView(framed(countries.get(current.country).box, 1.1)));
 
   return {
     // Zooms to what the address says. `continent` and `country` may be missing.
@@ -160,8 +190,9 @@ export async function createMap({ box, bar, index, regionName, open }) {
       for (const path of svg.querySelectorAll('[data-country]')) {
         path.classList.toggle('chosen', path.dataset.country === current.country);
       }
+      for (const [code, layer] of stateLayers) layer.setAttribute('display', code === current.country ? 'inline' : 'none');
       drawBar();
-      zoomTo(shape ? framed(shape.box, 1.8) : known ? framed(data.continents[known], 1.05) : framed(data.world, 1));
+      zoomTo(shape ? framed(shape.box, data.states?.[country] ? 1.1 : 1.8) : known ? framed(data.continents[known], 1.05) : framed(data.world, 1));
     },
   };
 }
