@@ -5,9 +5,11 @@
 // What is on screen is in the address, so Back and shared links work:
 //   #<region>/rank/<event>/<single|average>   #<region>/sor/<single|average>
 //   #<region>/kinch                           #person/<WCA ID>
+//   #map  #map/<continent>  #map/<continent>/<country>   (the page opens on the map)
 import { fetchPage } from './country-pages.js';
 import { loadShard, entriesFor } from './person-shards.js';
 import { searchKey, matches } from './search-core.js';
+import { createMap } from './map.js';
 import { activeEvents, SINGLE_ONLY_EVENTS } from './rankings-core.js';
 import { eventIcon } from './icons.js';
 import { formatDate, formatResultLike, flagEmoji, kinchColor, placementSuffix } from './format.js';
@@ -299,7 +301,35 @@ async function search() {
 
 // ---------- start ----------
 
+// The map is built the first time it is needed, then only zoomed.
+let mapReady = null;
+function showMap(continent, country) {
+  $('world-title').textContent = 'World rankings';
+  document.title = 'World rankings';
+  mapReady ||= createMap({ box: $('map-box'), bar: $('map-bar'), index, regionName, open: (region) => go({ region }) });
+  mapReady
+    .then((map) => {
+      if (!$('world-map').hidden) map.show(continent, country);
+    })
+    .catch((err) => {
+      console.error(err);
+      mapReady = null;
+      $('map-box').innerHTML = '<p class="empty-note">Could not load the map. <a href="#world/rank/333/single">See the rankings</a></p>';
+    });
+}
+
 function draw() {
+  const [first, continent, country] = location.hash.slice(1).split('/');
+  const onMap = first === '' || first === 'map';
+  $('world-map').hidden = !onMap;
+  if (onMap) {
+    drawing++;
+    clearSearch();
+    $('world-tables').hidden = true;
+    $('world-profile').hidden = true;
+    showMap(continent, country);
+    return;
+  }
   const next = readHash();
   const profile = 'person' in next;
   clearSearch();
@@ -312,6 +342,8 @@ function draw() {
   }
   view = next;
   shownPages = 1;
+  const above = view.region === 'world' ? '' : CONTINENTS[view.region] ? view.region : index.continents?.[view.region];
+  $('world-to-map').href = above ? `#map/${above}` : '#map';
   drawControls();
   drawTable();
 }
