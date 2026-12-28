@@ -5,11 +5,14 @@
 // What is on screen is in the address, so Back and shared links work:
 //   #<region>/rank/<event>/<single|average>   #<region>/sor/<single|average>
 //   #<region>/kinch                           #person/<WCA ID>
+//   #<region>/misc/<stat>/<event>/<type>
 //   #map  #map/<continent>  #map/<continent>/<country>   (the page opens on the map)
 import { fetchPage } from './country-pages.js';
 import { loadShard, entriesFor } from './person-shards.js';
 import { searchKey, matches } from './search-core.js';
 import { createMap } from './map.js';
+import { STATS, statHtml } from './world-stats.js';
+import { isPinned, togglePin } from './pins.js';
 import { activeEvents, SINGLE_ONLY_EVENTS } from './rankings-core.js';
 import { eventIcon } from './icons.js';
 import { formatDate, formatResultLike, flagEmoji, kinchColor, placementSuffix } from './format.js';
@@ -51,13 +54,14 @@ function load(folder, file) {
 }
 
 let index = null;
-let view = { region: 'world', view: 'rank', event: '333', type: 'single' };
+let view = { region: 'world', view: 'rank', event: '333', type: 'single', stat: 'top100' };
 let shownPages = 1;
 let drawing = 0; // a newer draw makes older ones give up
 
 function hashFor(v) {
   if (v.view === 'kinch') return `#${v.region}/kinch`;
   if (v.view === 'sor') return `#${v.region}/sor/${v.type}`;
+  if (v.view === 'misc') return `#${v.region}/misc/${v.stat}/${v.event}/${v.type}`;
   return `#${v.region}/rank/${v.event}/${v.type}`;
 }
 
@@ -69,13 +73,19 @@ function readHash() {
   const [region, what, a, b] = parts;
   const next = { ...view };
   next.region = index.regions[region] ? region : 'world';
-  next.view = ['rank', 'sor', 'kinch'].includes(what) ? what : 'rank';
+  next.view = ['rank', 'sor', 'kinch', 'misc'].includes(what) ? what : 'rank';
   if (next.view === 'rank') {
     if (index.events.includes(a)) next.event = a;
     next.type = b === 'average' && !SINGLE_ONLY_EVENTS.has(next.event) ? 'average' : 'single';
   } else if (next.view === 'sor') {
     next.type = a === 'average' ? 'average' : 'single';
+  } else if (next.view === 'misc') {
+    const [, , , event, type] = parts;
+    next.stat = Object.hasOwn(STATS, a) ? a : 'top100';
+    if (index.events.includes(event) || (event === 'all' && STATS[next.stat].all)) next.event = event;
+    next.type = type === 'average' && !SINGLE_ONLY_EVENTS.has(next.event) ? 'average' : 'single';
   }
+  if (next.event === 'all' && !(next.view === 'misc' && STATS[next.stat].all)) next.event = '333';
   return next;
 }
 
@@ -112,14 +122,19 @@ const TABLES = {
 function drawControls() {
   $('world-region').value = view.region;
   for (const b of $('world-view').children) b.classList.toggle('active', b.dataset.view === view.view);
-  $('world-type').hidden = view.view === 'kinch';
+  const misc = view.view === 'misc' ? STATS[view.stat] : null;
+  $('world-type').hidden = view.view === 'kinch' || (misc && !misc.type);
+  $('world-stat').hidden = !misc;
+  $('world-stat').value = view.stat;
+  $('world-pin').textContent = isPinned(pinHref()) ? 'Unpin from home' : 'Pin to home';
   for (const b of $('world-type').children) {
     b.classList.toggle('active', b.dataset.type === view.type);
     b.disabled = view.view === 'rank' && b.dataset.type === 'average' && SINGLE_ONLY_EVENTS.has(view.event);
   }
   const picker = $('world-events');
-  picker.hidden = view.view !== 'rank';
-  picker.innerHTML = index.events
+  picker.hidden = !(view.view === 'rank' || misc?.event);
+  const allButton = misc?.all ? `<button type="button" class="event-btn${view.event === 'all' ? ' active' : ''}" data-event="all">All</button>` : '';
+  picker.innerHTML = allButton + index.events
     .map((id) => `<button type="button" class="event-btn${id === view.event ? ' active' : ''}" data-event="${esc(id)}" title="${esc(eventName(id))}" aria-label="${esc(eventName(id))}">${eventIcon(id, eventName(id), { title: false })}</button>`)
     .join('');
   const where = view.region === 'world' ? 'World' : regionName(view.region);
@@ -133,6 +148,7 @@ async function drawTable() {
   const more = $('world-more');
   more.hidden = true;
   if (shownPages === 1) content.innerHTML = '<p class="empty-note">Loading…</p>';
+  if (view.view === 'misc') return drawStat(mine, content);
 
   const [folder, path] = view.view === 'rank'
     ? ['rank', `${view.region}/${view.event}-${view.type}`]
@@ -166,6 +182,21 @@ async function drawTable() {
     content.innerHTML = '<p class="empty-note">Could not load this table. Please try again.</p>';
   }
 }
+
+async function drawStat(mine, content) {
+  try {
+    const tables = await load('stats', `${view.region}/${view.stat}`);
+    if (mine !== drawing) return;
+    const person = (wcaId, name, iso2) => `${flagEmoji(iso2) || ''} <a class="name-link" href="#person/${esc(wcaId)}">${esc(name)}</a>`;
+    content.innerHTML = `<p class="board-note">${STATS[view.stat].note}</p>${statHtml(view.stat, tables, view.event, view.type, person, esc)}`;
+  } catch (err) {
+    if (mine !== drawing) return;
+    console.error(err);
+    content.innerHTML = '<p class="empty-note">Nothing to show yet.</p>';
+  }
+}
+
+const pinHref = () => `world.html#${view.region}/rank/333/single`;
 
 // ---------- profile ----------
 
@@ -370,6 +401,12 @@ async function start() {
   }
   $('world-updated').textContent = `From the WCA export, built ${formatDate(index.generatedAt.slice(0, 10))}.`;
   fillRegions();
+  $('world-stat').innerHTML = Object.entries(STATS).map(([k, s]) => `<option value="${k}">${esc(s.label)}</option>`).join('');
+  $('world-stat').addEventListener('change', (e) => go({ stat: e.target.value }));
+  $('world-pin').addEventListener('click', () => {
+    togglePin(pinHref(), `${regionName(view.region)} rankings`);
+    drawControls();
+  });
   $('world-region').addEventListener('change', (e) => go({ region: e.target.value }));
   $('world-view').addEventListener('click', (e) => e.target.dataset.view && go({ view: e.target.dataset.view }));
   $('world-type').addEventListener('click', (e) => e.target.dataset.type && go({ type: e.target.dataset.type }));
