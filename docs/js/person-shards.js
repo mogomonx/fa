@@ -29,12 +29,17 @@ export function entriesFor(shard, wcaId, name) {
 
 const cache = new Map();
 
-export async function loadPerson(wcaId, name) {
+// The whole shared file holding this person (their official ranks are in it too).
+export function loadShard(wcaId) {
   const n = shardOf(wcaId);
   if (!cache.has(n)) {
     const request = fetchPage('people', String(n)); // fetches pages/people/<n>.json.gz
     request.catch(() => cache.delete(n)); // a failed load can be tried again
     cache.set(n, request);
   }
-  return entriesFor(await cache.get(n), wcaId, name);
+  return cache.get(n);
+}
+
+export async function loadPerson(wcaId, name) {
+  return entriesFor(await loadShard(wcaId), wcaId, name);
 }
