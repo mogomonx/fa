@@ -35,6 +35,75 @@ def thresholds():
                                      cwd=os.path.dirname(HERE)).stdout)
 
 
+def pr_counting(con, collect):
+    """Best counting solve: the second fastest of a completed five-attempt round."""
+    collect("prcounting", f"""
+        WITH c AS (
+          SELECT wca_id, event_id, day, comp, round, attempts,
+                 list_sort([CASE WHEN x = -1 THEN 2000000000 ELSE x END FOR x IN attempts])[2] AS value
+          FROM r
+          WHERE event_id NOT IN ('333mbf', '333bf', '444bf', '555bf', '666', '777', '333fm')
+            AND len(attempts) = 5 AND len([x FOR x IN attempts IF x = 0 OR x = -2]) = 0),
+        b AS (
+          SELECT * FROM c WHERE value > 0 AND value < 2000000000
+          QUALIFY row_number() OVER (PARTITION BY wca_id, event_id ORDER BY value, day, comp) = 1)
+        SELECT region, event_id, wca_id, name, iso2, value, attempts, comp, round
+        FROM b JOIN m USING (wca_id) JOIN p USING (wca_id)
+        QUALIFY row_number() OVER (PARTITION BY region, event_id ORDER BY value, day, name) <= {TOP}
+        ORDER BY region, event_id, value, day, name""")
+
+
+def pr_streaks(con, collect):
+    """
+    "all/all": competitions in a row with at least one PR in anything.
+    "<event>/<type>": rounds in a row that were each a PR. A tied best counts, as on list pages.
+    """
+    order = src("round_types")
+    # One row per thing that either was or wasn't a PR, numbered in the order it happened.
+    con.execute(f"""
+        CREATE TABLE step AS
+        WITH x AS (
+          SELECT wca_id, event_id, kind, value, day, comp, competition_id, coalesce(rt.rank, 0) AS rr, result_id
+          FROM (SELECT *, 'single' AS kind, single AS value FROM r
+                UNION ALL SELECT *, 'average', average FROM r) a
+          LEFT JOIN {order} rt ON rt.id = a.round)
+        SELECT *, value > 0 AND value <= coalesce(min(value) FILTER (value > 0) OVER (
+                 PARTITION BY wca_id, event_id, kind ORDER BY day, rr, result_id
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), value) AS pr
+        FROM x""")
+    con.execute("""
+        CREATE TABLE line AS
+        SELECT wca_id, event_id || '/' || kind AS key, comp, pr,
+               row_number() OVER (PARTITION BY wca_id, event_id, kind ORDER BY day, rr, result_id) AS n
+        FROM step WHERE value > 0
+        UNION ALL
+        SELECT wca_id, 'all/all', comp, pr,
+               row_number() OVER (PARTITION BY wca_id ORDER BY day, competition_id)
+        FROM (SELECT wca_id, competition_id, any_value(comp) AS comp, any_value(day) AS day, bool_or(pr) AS pr
+              FROM step GROUP BY wca_id, competition_id)""")
+    con.execute("DROP TABLE step")
+    con.execute("""
+        CREATE TABLE streak AS
+        WITH g AS (
+          SELECT *, n - row_number() OVER (PARTITION BY wca_id, key, pr ORDER BY n) AS island,
+                 max(n) OVER (PARTITION BY wca_id, key) AS last
+          FROM line)
+        SELECT wca_id, key, count(*) AS length, arg_min(comp, n) AS first_comp,
+               arg_max(comp, n) AS last_comp, max(n) = any_value(last) AS ongoing
+        FROM g WHERE pr GROUP BY wca_id, key, island""")
+    con.execute("DROP TABLE line")
+    for which, source in (
+        ("current", "SELECT * FROM streak WHERE ongoing"),
+        ("best", "SELECT * FROM streak QUALIFY row_number() OVER (PARTITION BY wca_id, key ORDER BY length DESC, ongoing DESC) = 1"),
+    ):
+        collect("streaks", f"""
+            SELECT region, '{which}/' || key, wca_id, name, iso2, length, first_comp,
+                   CASE WHEN ongoing THEN NULL ELSE last_comp END
+            FROM ({source}) s JOIN m USING (wca_id) JOIN p USING (wca_id)
+            QUALIFY row_number() OVER (PARTITION BY region, key ORDER BY length DESC, name) <= {TOP}
+            ORDER BY region, key, length DESC, name""")
+
+
 def main():
     events = base["event_ids"]()
     con = duckdb.connect()
@@ -49,7 +118,7 @@ def main():
         LEFT JOIN continent ON iso2 = country_iso2""")
     con.execute(f"""
         CREATE TABLE r AS
-        SELECT r.wca_id, r.event_id, r.competition_id, r.round_type_id AS round, r.pos,
+        SELECT r.result_id, r.wca_id, r.event_id, r.competition_id, r.round_type_id AS round, r.pos,
                r.best AS single, r.average, r.attempts,
                make_date(c.year, c.month, c.day) AS day, c.name AS comp
         FROM {src('results')} r
@@ -130,6 +199,9 @@ def main():
         FROM c JOIN m USING (wca_id) JOIN p USING (wca_id)
         QUALIFY row_number() OVER (PARTITION BY region, key ORDER BY sd, name) <= {TOP}
         ORDER BY region, key, sd, name""")
+
+    pr_counting(con, collect)
+    pr_streaks(con, collect)
 
     # Sub-X clubs: how many people have gone under each mark, and the fastest 40.
     con.execute("CREATE TABLE pb AS SELECT wca_id, event_id, kind, min(value) AS value FROM v GROUP BY ALL")
