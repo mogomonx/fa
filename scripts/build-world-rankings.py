@@ -8,7 +8,8 @@ countries.tsv (for continents) from WCA_EXPORT_DIR, default /tmp/wca-export.
 Writes <PAGES_DIR, default build/world>/rank/:
 
     index.json.gz                      {"generatedAt", "pageSize", "events": [id, ...],
-                                        "regions": {region: {eventId: [singles, averages]}}}
+                                        "regions": {region: {eventId: [singles, averages]}},
+                                        "continents": {countryCode: continent}}
     <region>/<event>-<type>/<n>.json.gz   {"total": n, "rows": [[rank, wcaId, name, countryIso2,
                                                             value, WR, CR, NR], ...]}
 
@@ -161,6 +162,7 @@ def main():
         "pageSize": PAGE_SIZE,
         "events": events,
         "regions": regions,
+        "continents": {code.lower(): slug for code, slug in by_country.items()},
     }
     os.makedirs(rank_dir, exist_ok=True)
     with open(os.path.join(rank_dir, "index.json.gz"), "wb") as f:
