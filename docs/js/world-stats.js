@@ -3,16 +3,21 @@ import { formatDate, formatResultLike, daysAgo } from './format.js';
 import { eventIcon } from './icons.js';
 
 export const STATS = {
-  top100: { label: 'Top 100', note: 'Most results among the 100 best.', event: true, all: true, type: true },
-  age: { label: 'Record Age', note: 'Current records, longest standing first.' },
-  podiums: { label: 'Podiums & Wins', note: 'Finals only. Top 200.', event: true, all: true },
-  subx: { label: 'Sub-X Clubs', note: 'People who have gone under each mark. The fastest 40 are named.', event: true, type: true },
-  attendance: { label: 'Attendance', note: 'Most competitions. Top 200.' },
-  consistency: { label: 'Consistency', note: 'Smallest standard deviation, 20 or more results. Top 200.', event: true, type: true },
+  top100: { label: 'Top 100', desc: 'who has the most results within the top 100, for one event or all of them.', event: true, all: true, type: true },
+  age: { label: 'Record Age', desc: 'how long the current records have been standing.' },
+  streaks: { label: 'PR Streaks', desc: '"All" counts competitions in a row with a PR; an event counts rounds in a row. Top 200.', event: true, all: true, type: true, mode: true },
+  prcounting: { label: 'PR Counting', desc: 'best counting times, in events with an ao5 format. Top 200.', event: true, skip: ['333mbf', '333bf', '444bf', '555bf', '666', '777', '333fm'] },
+  podiums: { label: 'Podiums & Wins', desc: 'who has won and placed the most. Finals only. Top 200.', event: true, all: true },
+  subx: { label: 'Sub-X Clubs', desc: 'who has gone under each mark. The fastest 40 are named.', event: true, type: true },
+  attendance: { label: 'Attendance', desc: 'who has been to the most competitions. Top 200.' },
+  consistency: { label: 'Consistency', desc: 'smallest standard deviation, 20 or more results. Top 200.', event: true, type: true },
 };
 
-export const statKey = (stat, event, type) =>
-  STATS[stat].type ? `${event}/${type}` : STATS[stat].event ? event : 'all';
+export const statKey = (stat, event, type, mode) => {
+  const s = STATS[stat];
+  const key = s.type ? `${event}/${event === 'all' && s.mode ? 'all' : type}` : s.event ? event : 'all';
+  return s.mode ? `${mode}/${key}` : key;
+};
 
 const table = (heads, rows) => rows.length
   ? `<div class="scroll-table"><table><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
@@ -20,12 +25,21 @@ const table = (heads, rows) => rows.length
   : '<p class="empty-note">Nothing to show.</p>';
 
 // `person` turns (wcaId, name, iso2) into a link.
-export function statHtml(stat, tables, event, type, person, esc) {
-  const rows = tables[statKey(stat, event, type)] || [];
+export function statHtml(stat, tables, { event, type, mode }, person, esc) {
+  const rows = tables[statKey(stat, event, type, mode)] || [];
   const time = (v, ev = event, kind = type) => formatResultLike(v, { id: ev }, kind === 'average');
   const who = (r) => person(r[0], r[1], r[2]);
 
   if (stat === 'top100') return table(['#', 'Name', 'Results'], rows.map((r, i) => [i + 1, who(r), r[3]]));
+  if (stat === 'streaks') {
+    return table(['#', 'Name', event === 'all' ? 'Competitions' : 'Rounds', 'From', 'To'],
+      rows.map((r, i) => [i + 1, who(r), r[3], esc(r[4]), r[5] === null ? 'Current' : esc(r[5])]));
+  }
+  if (stat === 'prcounting') {
+    const solves = (list) => list.map((v) => time(v, event, 'single')).join(', ');
+    return table(['#', 'Name', 'PR counting', 'Solves', 'Competition'],
+      rows.map((r, i) => [i + 1, who(r), time(r[3], event, 'single'), solves(r[4]), esc(r[5])]));
+  }
   if (stat === 'age') {
     return table(['Event', 'Type', 'Holder', 'Result', 'Standing since', 'Competition'], rows.map((r) => [
       eventIcon(r[3], r[3]), r[4] === 'single' ? 'Single' : 'Average', who(r), time(r[5], r[3], r[4]),
