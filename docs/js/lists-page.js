@@ -288,22 +288,19 @@ function listCard(list, memberIds) {
   if (ownsList(list)) roles.push("Yours");
   if (memberIds.has(list.id)) roles.push("You're on it");
   const lifecycle = ownsList(list) ? (list.permanent ? "Permanent" : expirySub(list)) : null;
-  const sub = [VISIBILITY[list.visibility].label, ...roles, lifecycle, statusText(list)]
-    .filter(Boolean).join(" · ");
-
-  const main = el("a", {
-    class: "card-main",
-    href: rankingsUrl(list),
-  }, el("strong", { text: list.name }), el("span", { text: sub }));
+  const tags = [VISIBILITY[list.visibility].label, ...roles, lifecycle, statusText(list)].filter(Boolean);
 
   return el("div", { class: "home-link list-card" },
-    main,
-    el("button", {
-      class: "csv-btn",
-      type: "button",
-      text: ownsList(list) ? "Manage" : "Details",
-      onclick: () => openList(list),
-    }));
+    el("strong", { text: list.name }),
+    el("div", { class: "list-tags" }, ...tags.map((t) => el("span", { text: t }))),
+    el("div", { class: "list-actions" },
+      el("a", { class: "csv-btn list-open", href: rankingsUrl(list), text: "Open" }),
+      el("button", {
+        class: "csv-btn",
+        type: "button",
+        text: ownsList(list) ? "Manage" : "Details",
+        onclick: () => openList(list),
+      })));
 }
 
 function leftCard(item) {
@@ -326,6 +323,14 @@ function cardGrid(cards, emptyText) {
   return cards.length
     ? el("div", { class: "home-links" }, ...cards)
     : el("p", { class: "empty-note", text: emptyText });
+}
+
+// The search box hides cards whose name doesn't match.
+function filterCards() {
+  const text = $("lists-filter").value.trim().toLowerCase();
+  for (const card of document.querySelectorAll("#lists-browser .list-card")) {
+    card.hidden = !card.querySelector("strong").textContent.toLowerCase().includes(text);
+  }
 }
 
 async function renderBrowser() {
@@ -389,6 +394,7 @@ async function renderBrowser() {
 
   const pubOnly = data.pub.filter((l) => !mineById.has(l.id) && !isPersonal(l));
   pubBox.replaceChildren(cardGrid(pubOnly.map((l) => listCard(l, memberIds)), "No public lists yet."));
+  filterCards();
 }
 
 function showPanel(node) {
@@ -689,6 +695,14 @@ export async function initLists() {
     $("login-hint").textContent =
       "You can make one list without logging in. Log in with WCA to make more and see the lists you're on.";
   }
+  $("lists-filter").addEventListener("input", filterCards);
+  $("lists-tabs").addEventListener("click", (e) => {
+    const show = e.target.dataset.show;
+    if (!show) return;
+    for (const b of $("lists-tabs").children) b.classList.toggle("active", b === e.target);
+    $("lists-mine").hidden = show !== "mine";
+    $("lists-public").hidden = show !== "public";
+  });
   $("new-list-btn").addEventListener("click", () => renderEditor(null, [], !userId));
 
   await renderBrowser();
