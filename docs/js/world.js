@@ -30,6 +30,7 @@ const MULTI = { xa: 'Asia', xe: 'Europe', xf: 'Africa', xm: 'the Americas', xn: 
 // Countries with state rankings, and their states.
 const STATES = {
   au: { nsw: 'New South Wales', vic: 'Victoria', qld: 'Queensland', wa: 'Western Australia', sa: 'South Australia', tas: 'Tasmania', act: 'Australian Capital Territory', nt: 'Northern Territory' },
+  nz: { ni: 'North Island', si: 'South Island' },
 };
 // Which things can be compared on a region's page.
 const levelsFor = (region) => region === 'world' ? ['countries', 'continents']
@@ -67,6 +68,8 @@ function load(folder, file) {
 let index = null;
 let view = { region: 'world', view: 'rank', event: '333', type: 'single', stat: null, mode: 'best', level: 'countries', board: 'kinch' };
 let shownPages = 1;
+const STAT_PAGE = 100; // rows a Misc table adds per "Show more"
+let statShown = STAT_PAGE;
 let firstPage = 1; // above 1 after "Find me" jumps down the table
 let drawing = 0; // a newer draw makes older ones give up
 let me = null; // the signed-in person's WCA ID
@@ -153,7 +156,7 @@ function drawControls() {
   const levels = levelsFor(view.region);
   const vsButton = $('world-view').querySelector('[data-view="vs"]');
   vsButton.hidden = !levels.length;
-  vsButton.textContent = levels[0] === 'states' ? 'State vs state' : 'Country vs country';
+  vsButton.textContent = levels[0] === 'states' ? (view.region === 'nz' ? 'North vs South' : 'State vs state') : 'Country vs country';
   $('world-vs').hidden = !onVs;
   $('world-level').hidden = levels.length < 2;
   for (const b of $('world-level').children) b.classList.toggle('active', b.dataset.level === view.level);
@@ -267,6 +270,10 @@ function markMe(scroll) {
   if (!row) return false;
   row.style.outline = '2px solid var(--accent)';
   row.style.outlineOffset = '-2px';
+  if (scroll && row.hidden) {
+    statShown = Math.ceil((row.sectionRowIndex + 1) / STAT_PAGE) * STAT_PAGE;
+    pageStat();
+  }
   if (scroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
   return true;
 }
@@ -345,6 +352,16 @@ async function drawTable() {
   }
 }
 
+// Misc tables hold up to 1,000 rows; show them a page at a time.
+function pageStat() {
+  let hidden = 0;
+  for (const body of $('world-content').querySelectorAll('tbody')) {
+    [...body.rows].forEach((row, n) => { row.hidden = n >= statShown; });
+    hidden += Math.max(0, body.rows.length - statShown);
+  }
+  $('world-more').hidden = !hidden;
+}
+
 async function drawStat(mine, content) {
   content.onclick = null;
   if (STATS[view.stat].tool) {
@@ -359,6 +376,7 @@ async function drawStat(mine, content) {
     if (mine !== drawing) return;
     const person = (wcaId, name, iso2) => `${flagEmoji(iso2) || ''} <a class="name-link" href="#person/${esc(wcaId)}">${esc(name)}</a>`;
     content.innerHTML = statHtml(view.stat, tables, view, person, esc);
+    pageStat();
     markMe(false);
   } catch (err) {
     if (mine !== drawing) return;
@@ -615,7 +633,13 @@ async function start() {
     $('world-me').href = `#person/${id}`;
     if (!$('world-tables').hidden) drawTable();
   });
-  $('world-more').addEventListener('click', () => { shownPages++; drawTable(); });
+  $('world-more').addEventListener('click', () => {
+    if (view.view === 'misc') {
+      statShown += STAT_PAGE;
+      pageStat();
+      return;
+    } shownPages++; drawTable(); });
+  window.addEventListener('hashchange', () => { statShown = STAT_PAGE; });
   window.addEventListener('hashchange', draw);
   $('world-search').addEventListener('input', () => {
     clearTimeout(typingTimer);
