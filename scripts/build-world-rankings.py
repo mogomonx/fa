@@ -10,6 +10,7 @@ Writes <PAGES_DIR, default build/world>/rank/:
     index.json.gz                      {"generatedAt", "pageSize", "events": [id, ...],
                                         "regions": {region: {eventId: [singles, averages]}},
                                         "continents": {countryCode: continent}}
+    records.json.gz                    {region: {eventId: [best single, best average]}}
     <region>/<event>-<type>/<n>.json.gz   {"total": n, "rows": [[rank, wcaId, name, countryIso2,
                                                             value, WR, CR, NR], ...]}
 
@@ -109,6 +110,7 @@ def main():
         previous = {}
     manifest = {}
     regions = {}
+    records = {}
     written = 0
     rank_dir = os.path.join(PAGES_DIR, "rank")
 
@@ -129,6 +131,8 @@ def main():
         region, event, kind = key
         counts = regions.setdefault(region, {}).setdefault(event, [0, 0])
         counts[0 if kind == "single" else 1] = len(rows)
+        # Rows are sorted best first, so the first one is the region record.
+        records.setdefault(region, {}).setdefault(event, [None, None])[0 if kind == "single" else 1] = rows[0][4]
         for page, start in enumerate(range(0, len(rows), PAGE_SIZE), 1):
             save(f"{region}/{event}-{kind}/{page}.json.gz", {"total": len(rows), "rows": rows[start:start + PAGE_SIZE]})
 
@@ -167,6 +171,8 @@ def main():
     os.makedirs(rank_dir, exist_ok=True)
     with open(os.path.join(rank_dir, "index.json.gz"), "wb") as f:
         f.write(pack(index))
+    with open(os.path.join(rank_dir, "records.json.gz"), "wb") as f:
+        f.write(pack(records))
     with open(os.path.join(PAGES_DIR, "rank-manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, separators=(",", ":"))
     print(f"RANKINGS: {len(regions)} regions, {len(manifest):,} pages, {written:,} changed")
