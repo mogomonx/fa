@@ -14,6 +14,7 @@ import { searchKey, matches } from './search-core.js';
 import { createMap } from './map.js';
 import { STATS, statHtml } from './world-stats.js';
 import { drawTool } from './world-tools.js';
+import { fillGroupedList } from './tabs/stats-list.js';
 import { eventPlaces, sumOfRanks, kinch } from './region-records.js';
 import { myWcaId, findPage } from './find-me.js';
 import { isPinned, togglePin } from './pins.js';
@@ -594,6 +595,7 @@ async function start() {
   $('world-stat-list').innerHTML = Object.entries(STATS)
     .map(([k, s]) => `<button type="button" class="subtab-btn stat-row" data-stat="${k}"><strong>${esc(s.label)}</strong><span>${esc(s.desc)}</span></button>`)
     .join('');
+  fillGroupedList($('world-stat-list'), [...$('world-stat-list').children], (r) => r.dataset.stat);
   $('world-stat-list').addEventListener('click', (e) => {
     const row = e.target.closest('[data-stat]');
     if (row) go({ stat: row.dataset.stat });
