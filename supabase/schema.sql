@@ -1440,3 +1440,17 @@ $$;
 
 revoke all on function public.live_pings_for_list(text, int) from public;
 grant execute on function public.live_pings_for_list(text, int) to anon, authenticated;
+
+-- New Zealand: North Island and South Island, built like the Australian states. Safe to run twice.
+insert into public.lists (slug, name, owner_id, visibility, kind, country, region) values
+  ('state-nz-ni', 'North Island', null, 'unlisted', 'state', 'NZ', 'NI'),
+  ('state-nz-si', 'South Island', null, 'unlisted', 'state', 'NZ', 'SI')
+on conflict (slug) do nothing;
+
+create or replace function public.valid_region(p_country text, p_region text) returns boolean
+language sql immutable as $$
+  select (p_country = 'AU' and p_region in ('NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'))
+      or (p_country = 'NZ' and p_region in ('NI', 'SI'))
+$$;
+
+update public.lists set dirty_at = now() where kind = 'state' and country = 'NZ';
