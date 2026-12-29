@@ -1562,3 +1562,57 @@ body.country-mode .stat-row[data-subtab="attendance"] { display: none; }
 
 /* PR What-If: the reminder that the page is showing made-up results */
 .whatif-bar { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 50; display: flex; gap: 0.75em; align-items: center; justify-content: space-between; width: max-content; max-width: calc(100% - 24px); padding: 0.5em 0.9em; border: 2px solid #e5484d; border-radius: 8px; background: Canvas; color: CanvasText; box-shadow: 0 4px 14px rgb(0 0 0 / 0.25); }
+
+/* =====================================================================
+   UI overhaul (batch 1): square edges, clearer headings, calmer controls.
+   Delete this block to undo it.
+   ===================================================================== */
+.home-link, .menu-item, .csv-btn, .header-btn, select, input,
+.toggle, .scroll-table, .table-wrap, .wca-login-btn { border-radius: 2px; }
+
+.site-header { border-bottom: 2px solid var(--panel-border); }
+.site-header h1 { letter-spacing: -0.02em; }
+
+/* Side menu: a bar marks where you are */
+.menu-item { border-left: 3px solid transparent; }
+.menu-item.active {
+  background: var(--bg);
+  border-left-color: var(--accent);
+  font-weight: 700;
+}
+
+/* Pickers: underlined tabs */
+.subtab-btn:not(.stat-row) {
+  background: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+}
+.subtab-btn.active:not(.stat-row) {
+  background: none;
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.toggle-btn.active { background: var(--accent); color: var(--bg); font-weight: 700; }
+
+/* Tables: more breathing room, scorecard-like headings */
+th, td { padding-top: 0.7rem; padding-bottom: 0.7rem; }
+th { font-size: 0.8rem; color: var(--text-dim); }
+tbody tr:hover td { background: var(--panel); }
+
+/* Misc: the long list becomes a grid of tiles */
+.stat-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.75rem;
+  background: none;
+  border: 0;
+}
+#tab-misc.stat-open .stat-list { display: none; }
+.stat-list .stat-row.subtab-btn,
+.stat-list .stat-row:last-child {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 2px;
+}
+.stat-list .stat-row.subtab-btn:hover { border-color: var(--accent); }
