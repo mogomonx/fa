@@ -10,6 +10,39 @@
 // row's own display, not whether it is on screen, because the whole list is hidden while a
 // statistic is open.
 
+// Headings for the list, in the order shown. Used by the group page and the World page,
+// so both pages' names for a statistic are listed. Anything not listed goes under "Other".
+const GROUPS = [
+  ['records', 'Records', ['farcounts', 'history', 'age']],
+  ['streaks', 'PRs and streaks', ['streaks', 'streaks-event', 'eventstreaks', 'prcount', 'prcounting']],
+  ['results', 'Results and form', ['top100', 'podiums', 'subx', 'consistency', 'improvement']],
+  ['compare', 'Compare people', ['h2h', 'nemesis', 'chasing']],
+  ['whatif', 'What-If', ['prwhatif', 'whatif']],
+  ['comps', 'Competitions', ['upcoming', 'attendance']],
+];
+
+// Fills a .stat-list with one headed grid per group. idOf gives a row's statistic id.
+export function fillGroupedList(list, rows, idOf) {
+  const known = new Set(GROUPS.flatMap((g) => g[2]));
+  const sections = [...GROUPS, ['other', 'Other', []]].map(([key, label, ids]) => {
+    const mine = key === 'other'
+      ? rows.filter((r) => !known.has(idOf(r)))
+      : ids.map((id) => rows.find((r) => idOf(r) === id)).filter(Boolean);
+    if (!mine.length) return null;
+    const section = document.createElement('section');
+    section.className = 'stat-group';
+    section.dataset.group = key;
+    const heading = document.createElement('h3');
+    heading.textContent = label;
+    const grid = document.createElement('div');
+    grid.className = 'stat-grid';
+    grid.append(...mine);
+    section.append(heading, grid);
+    return section;
+  });
+  list.replaceChildren(...sections.filter(Boolean));
+}
+
 export function setupStatsList() {
   const tab = document.getElementById('tab-misc');
   const list = document.getElementById('misc-subtabs');
@@ -26,8 +59,7 @@ export function setupStatsList() {
     panels.forEach((p) => p.classList.remove('active'));
   };
 
-  list.replaceChildren(
-    ...panels.map((p) => {
+  const rows = panels.map((p) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'subtab-btn stat-row';
@@ -43,8 +75,8 @@ export function setupStatsList() {
         window.scrollTo(0, 0);
       });
       return btn;
-    })
-  );
+  });
+  fillGroupedList(list, rows, (r) => r.dataset.subtab);
 
   back.addEventListener('click', showList);
 
