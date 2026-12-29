@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.sh https://cdn.jsdelivr.net/npm/ 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self' https://xqneepovezwhsbiqggdv.supabase.co https://wca-parquet.fawcastats.workers.dev https://pub-968764766d9f40a8b51a059fe21a1a34.r2.dev https://cdn.jsdelivr.net https://www.worldcubeassociation.org; img-src 'self' data: https://*.worldcubeassociation.org; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <title>Timer</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="home.css">
@@ -15,15 +16,32 @@
     <a href="home.html">Home</a>
   </header>
   <main class="timer-main">
-    <select id="event" aria-label="Event"></select>
+    <div class="timer-row">
+      <select id="event" aria-label="Event"></select>
+      <select id="session" aria-label="Session"></select>
+      <button type="button" id="new-session" class="csv-btn">New session</button>
+      <label><input type="checkbox" id="inspect"> Inspection</label>
+    </div>
     <p id="scramble" style="white-space:pre-line"></p>
+    <div class="timer-row">
+      <button type="button" id="prev" class="csv-btn">Previous scramble</button>
+      <button type="button" id="next" class="csv-btn">Next scramble</button>
+    </div>
     <div id="pad"><div id="time">0.00</div><p>Hold space (or press here), then let go to start</p></div>
+    <form id="typed" class="timer-row">
+      <input id="typed-time" inputmode="decimal" placeholder="Type a time, e.g. 1234" aria-label="Type a time">
+      <button class="csv-btn">Add time</button>
+    </form>
     <p id="stats"></p>
     <p id="warning" role="status"></p>
-    <button type="button" id="plus2" class="csv-btn">+2</button>
-    <button type="button" id="dnf" class="csv-btn">DNF</button>
-    <button type="button" id="undo" class="csv-btn">Delete last solve</button>
-    <ol id="history" reversed style="display:inline-block;text-align:left;max-height:14rem;overflow:auto;padding-left:3rem"></ol>
+    <p id="selected"></p>
+    <div class="timer-row">
+      <button type="button" id="plus2" class="csv-btn">+2</button>
+      <button type="button" id="dnf" class="csv-btn">DNF</button>
+      <button type="button" id="undo" class="csv-btn">Delete solve</button>
+      <input id="comment" placeholder="Comment on this solve" aria-label="Comment">
+    </div>
+    <ol id="history" reversed></ol>
   </main>
   <script type="module" src="js/timer.js"></script>
 </body>
