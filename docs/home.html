@@ -19,6 +19,9 @@
   <main class="hub-main">
     <!-- LEFT: your own shortcuts -->
     <section>
+      <!-- js/next-comp.js fills this and shows it when you are signed up -->
+      <div id="next-comp" hidden></div>
+
       <h2>Pins</h2>
       <!-- js/pins.js fills this box -->
       <div class="home-links" id="pinned"></div>
@@ -26,10 +29,10 @@
 
     <!-- RIGHT: the three main choices -->
     <nav class="hub-menu">
-      <div class="home-link hub-timer">
+      <a href="timer.html" class="home-link hub-timer">
         <strong>Timer</strong>
-        <span>Coming soon</span>
-      </div>
+        <span>Start a solve session</span>
+      </a>
       <a href="lists.html" class="home-link">
         <strong>My groups</strong>
         <span>Your lists and their rankings</span>
@@ -53,6 +56,7 @@
   </main>
 
   <script type="module" src="js/pins.js"></script>
+  <script type="module" src="js/next-comp.js"></script>
   <script type="module" src="js/home-boot.js"></script>
 </body>
 </html>
