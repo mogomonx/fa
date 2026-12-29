@@ -103,6 +103,13 @@ function findPosition(list, wcaId) {
 const num = (v) => (v == null ? '—' : v);
 
 // Records table laid out like the WCA profile, symmetric around the results:
+const STATE_NAMES = { nsw: 'New South Wales', vic: 'Victoria', qld: 'Queensland', wa: 'Western Australia', sa: 'South Australia', tas: 'Tasmania', act: 'ACT', nt: 'Northern Territory' };
+// "Queensland rank" on a state page, "Group" on a list.
+function rankLabel() {
+  const state = store.listKind === 'state' && new URLSearchParams(location.search).get('list')?.split('-')[2];
+  return STATE_NAMES[state] ? `${STATE_NAMES[state]} rank` : 'Group';
+}
+
 // NR | CR | WR | group rank | SINGLE || AVERAGE | group rank | WR | CR | NR
 // A personal profile has no group, so the "group rank" columns are left out.
 export function recordsTableHtml(wcaId, personal) {
@@ -145,8 +152,8 @@ export function recordsTableHtml(wcaId, personal) {
           <tr><th colspan="2"></th><th class="grp" colspan="${span}">Single</th><th class="grp grp-avg" colspan="${span}">Average</th></tr>
           <tr>
             <th class="icon-cell"></th><th class="event-name-cell">Event</th>
-            <th>NR</th><th>CR</th><th>WR</th>${personal ? '' : '<th>Group</th>'}<th class="split-l">Result</th>
-            <th class="split-r">Result</th>${personal ? '' : '<th>Group</th>'}<th>WR</th><th>CR</th><th>NR</th>
+            <th>NR</th><th>CR</th><th>WR</th>${personal ? '' : `<th>${rankLabel()}</th>`}<th class="split-l">Result</th>
+            <th class="split-r">Result</th>${personal ? '' : `<th>${rankLabel()}</th>`}<th>WR</th><th>CR</th><th>NR</th>
           </tr>
         </thead>
         <tbody>${body || `<tr><td colspan="${cols}" class="empty-note">No results yet.</td></tr>`}</tbody>
