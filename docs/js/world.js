@@ -14,6 +14,7 @@ import { searchKey, matches } from './search-core.js';
 import { createMap } from './map.js';
 import { STATS, statHtml } from './world-stats.js';
 import { eventPlaces, sumOfRanks, kinch } from './region-records.js';
+import { myWcaId, findPage } from './find-me.js';
 import { isPinned, togglePin } from './pins.js';
 import { activeEvents, SINGLE_ONLY_EVENTS } from './rankings-core.js';
 import { eventIcon } from './icons.js';
@@ -65,7 +66,9 @@ function load(folder, file) {
 let index = null;
 let view = { region: 'world', view: 'rank', event: '333', type: 'single', stat: null, mode: 'best', level: 'countries', board: 'kinch' };
 let shownPages = 1;
+let firstPage = 1; // above 1 after "Find me" jumps down the table
 let drawing = 0; // a newer draw makes older ones give up
+let me = null; // the signed-in person's WCA ID
 
 function hashFor(v) {
   if (v.view === 'vs') return `#${v.region}/vs/${v.level}/${v.board}/${v.event}/${v.type}`;
@@ -213,7 +216,13 @@ async function drawVersus(mine, content) {
     const records = await recordsFor();
     if (mine !== drawing) return;
     const by = new Map(records.map((r) => [r.code, r]));
-    const nameTd = (code) => `<td class="name-cell"><a class="name-link" href="${esc(by.get(code).href)}">${esc(by.get(code).name)}</a></td>`;
+    let home = null; // my country or continent
+    if (me && view.level !== 'states') {
+      const country = (await loadShard(me).catch(() => null))?.people[me]?.[1]?.toLowerCase();
+      home = view.level === 'continents' ? index.continents?.[country] : country;
+      if (mine !== drawing) return;
+    }
+    const nameTd = (code) => `<td class="name-cell"><a class="name-link" ${code === home ? 'data-mine ' : ''}href="${esc(by.get(code).href)}">${esc(by.get(code).name)}</a></td>`;
     const heads = (ids) => ids.map((id) => `<th title="${esc(eventName(id))}">${eventIcon(id, eventName(id))}</th>`).join('');
     const i = view.type === 'average' ? 1 : 0;
     let head;
@@ -237,10 +246,53 @@ async function drawVersus(mine, content) {
       ? `<p class="board-note">Only each region's records count.</p>
         <div class="scroll-table"><table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join('')}</tbody></table></div>`
       : '<p class="empty-note">No results yet.</p>';
+    markMe(false);
   } catch (err) {
     if (mine !== drawing) return;
     console.error(err);
     content.innerHTML = '<p class="empty-note">Could not load this table. Please try again.</p>';
+  }
+}
+
+const tableFiles = () => view.view === 'rank'
+  ? ['rank', `${view.region}/${view.event}-${view.type}`]
+  : ['totals', `${view.region}/${view.view === 'sor' ? `sor-${view.type}` : 'kinch'}`];
+
+// Highlights my row (or my country's, when comparing) and, if asked, scrolls to it.
+function markMe(scroll) {
+  if (!me) return false;
+  const link = $('world-content').querySelector(`a.name-link[href="#person/${me}"], a.name-link[data-mine]`);
+  const row = link?.closest('tr');
+  if (!row) return false;
+  row.style.outline = '2px solid var(--accent)';
+  row.style.outlineOffset = '-2px';
+  if (scroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  return true;
+}
+
+async function findMe() {
+  const note = $('find-note');
+  note.textContent = '';
+  if (markMe(true)) return;
+  if (!['rank', 'sor', 'kinch'].includes(view.view)) {
+    note.textContent = 'You are not in this table.';
+    return;
+  }
+  const mine = drawing;
+  note.textContent = 'Looking…';
+  try {
+    const [folder, path] = tableFiles();
+    const page = await findPage({ wcaId: me, view, index, continents: new Set(Object.keys(CONTINENTS)), load, folder, path });
+    if (mine !== drawing) return;
+    note.textContent = page ? '' : 'You are not in this table.';
+    if (!page) return;
+    firstPage = page;
+    shownPages = 1;
+    await drawTable();
+    markMe(true);
+  } catch (err) {
+    console.error(err);
+    note.textContent = 'Could not look that up.';
   }
 }
 
@@ -249,6 +301,7 @@ async function drawTable() {
   const content = $('world-content');
   const more = $('world-more');
   more.hidden = true;
+  $('find-note').textContent = '';
   if (shownPages === 1) content.innerHTML = '<p class="empty-note">Loading…</p>';
   if (view.view === 'vs') return drawVersus(mine, content);
   if (view.view === 'misc') {
@@ -257,9 +310,7 @@ async function drawTable() {
     return;
   }
 
-  const [folder, path] = view.view === 'rank'
-    ? ['rank', `${view.region}/${view.event}-${view.type}`]
-    : ['totals', `${view.region}/${view.view === 'sor' ? `sor-${view.type}` : 'kinch'}`];
+  const [folder, path] = tableFiles();
 
   // Sum of Ranks and Kinch show every event in the columns, so they use the build's own list.
   if (view.view === 'rank') {
@@ -271,18 +322,21 @@ async function drawTable() {
   }
 
   try {
-    const pages = await Promise.all(Array.from({ length: shownPages }, (_, i) => load(folder, `${path}/${i + 1}`)));
+    const pages = await Promise.all(Array.from({ length: shownPages }, (_, i) => load(folder, `${path}/${firstPage + i}`)));
     if (mine !== drawing) return;
     const rows = pages.flatMap((p) => p.rows);
     const total = pages[0].total;
     const table = TABLES[view.view];
+    const above = (firstPage - 1) * index.pageSize;
     content.innerHTML = `
-      <p class="board-note">Showing ${rows.length.toLocaleString('en-AU')} of ${total.toLocaleString('en-AU')}.</p>
+      <p class="board-note">Showing ${(above + 1).toLocaleString('en-AU')} to ${(above + rows.length).toLocaleString('en-AU')} of ${total.toLocaleString('en-AU')}.
+        ${above ? '<button type="button" class="csv-btn" data-top>Back to top</button>' : ''}</p>
       <div class="scroll-table"><table>
         <thead><tr>${table.head()}</tr></thead>
-        <tbody>${rows.map((r, i) => `<tr>${table.row(r, i)}</tr>`).join('')}</tbody>
+        <tbody>${rows.map((r, i) => `<tr>${table.row(r, above + i)}</tr>`).join('')}</tbody>
       </table></div>`;
-    more.hidden = rows.length >= total;
+    more.hidden = above + rows.length >= total;
+    markMe(false);
   } catch (err) {
     if (mine !== drawing) return;
     console.error(err);
@@ -292,10 +346,11 @@ async function drawTable() {
 
 async function drawStat(mine, content) {
   try {
-    const tables = await load('stats', `${view.region}/${view.stat}`);
+    const tables = await load('stats', `${view.region}/${STATS[view.stat].file || view.stat}`);
     if (mine !== drawing) return;
     const person = (wcaId, name, iso2) => `${flagEmoji(iso2) || ''} <a class="name-link" href="#person/${esc(wcaId)}">${esc(name)}</a>`;
     content.innerHTML = statHtml(view.stat, tables, view, person, esc);
+    markMe(false);
   } catch (err) {
     if (mine !== drawing) return;
     console.error(err);
@@ -480,6 +535,7 @@ function draw() {
   }
   view = next;
   shownPages = 1;
+  firstPage = 1;
   const above = view.region === 'world' ? '' : CONTINENTS[view.region] ? view.region : index.continents?.[view.region];
   $('world-to-map').href = above ? `#map/${above}` : '#map';
   drawControls();
@@ -534,6 +590,21 @@ async function start() {
     if (!button) return;
     const id = button.dataset.event;
     go({ event: id, type: SINGLE_ONLY_EVENTS.has(id) ? 'single' : view.type });
+  });
+  $('world-find').addEventListener('click', findMe);
+  $('world-content').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-top]')) return;
+    firstPage = 1;
+    shownPages = 1;
+    drawTable();
+  });
+  myWcaId().then((id) => {
+    if (!id) return;
+    me = id;
+    $('world-find').hidden = false;
+    $('world-me').hidden = false;
+    $('world-me').href = `#person/${id}`;
+    if (!$('world-tables').hidden) drawTable();
   });
   $('world-more').addEventListener('click', () => { shownPages++; drawTable(); });
   window.addEventListener('hashchange', draw);
