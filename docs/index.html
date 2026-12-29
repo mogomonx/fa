@@ -73,12 +73,11 @@
     <button type="button" class="menu-item tab-btn" data-tab="events">Rankings</button>
     <button type="button" class="menu-item tab-btn" data-tab="individual">Results</button>
     <button type="button" class="menu-item tab-btn" data-tab="overall">SoR &amp; Kinch</button>
-    <button type="button" class="menu-item tab-btn" data-tab="rolling">Rolling</button>
     <button type="button" class="menu-item tab-btn" data-tab="misc">Misc</button>
     <div class="menu-footer">
       <div id="auth-slot"></div>
       <a href="lists.html" class="menu-item" id="edit-list-link" hidden>Edit this list</a>
-      <a href="states.html" class="menu-item" id="states-link" hidden>All states</a>
+      <a href="world.html#map" class="menu-item" id="states-link" hidden>State rankings</a>
       <a href="home.html" class="menu-item">Site home</a>
       <a href="lists.html" class="menu-item">Switch list</a>
     </div>
@@ -99,7 +98,6 @@
         <a href="#" class="home-link" data-tab="events"><strong>Rankings</strong><span>read the records tab.</span></a>
         <a href="#" class="home-link" data-tab="individual"><strong>Results</strong><span>fine i guess this ones slightly harder to figure out sooo This is every individual result achieved within the group, not just their PRs.</span></a>
         <a href="#" class="home-link" data-tab="overall"><strong>All-Rounding (SoR &amp; Kinch)</strong><span>The two main allrounding stats.</span></a>
-        <a href="#" class="home-link" data-tab="rolling"><strong>Rolling</strong><span>Unofficial rolling mo3/ao5/ao12/ao25/ao50/ao100 rankings.</span></a>
         <a href="#" class="home-link" data-tab="misc"><strong>Misc</strong><span>just a bunch of fun random somewhat useless stuff in here. have fun :) (the list of whats in here will grow as time goes on)</span></a>
         <a href="settings.html" class="home-link"><strong>Settings</strong><span>Customise the site's colours and view it as of a past date.</span></a>
       </div>
@@ -180,16 +178,6 @@
         </div>
         <div id="kinch-detailed-view" class="scroll-table" style="display:none;"></div>
       </div>
-    </section>
-
-    <section id="tab-rolling" class="tab-panel">
-      <p class="board-note">they see me rolling</p>
-      <div class="panel-controls">
-        <div class="event-picker" id="rolling-event-select"></div>
-        <select id="rolling-format-select"></select>
-        <button class="csv-btn" data-container="rolling-table" data-filename="rolling-averages.csv">Export CSV</button>
-      </div>
-      <div id="rolling-table"></div>
     </section>
 
     <section id="tab-misc" class="tab-panel">
@@ -440,6 +428,16 @@
         <p class="board-note" id="target-note"></p>
         <div id="target-table"></div>
       </div>
+    <div id="subtab-rolling" class="subtab-panel" data-title="Rolling" data-desc="unofficial rolling mo3, ao5, ao12 and longer averages.">
+      <p class="board-note">they see me rolling</p>
+      <div class="panel-controls">
+        <div class="event-picker" id="rolling-event-select"></div>
+        <select id="rolling-format-select"></select>
+        <button class="csv-btn" data-container="rolling-table" data-filename="rolling-averages.csv">Export CSV</button>
+      </div>
+      <div id="rolling-table"></div>
+    </div>
+
     </section>
 
     <section id="tab-members" class="tab-panel">
