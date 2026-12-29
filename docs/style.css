@@ -3,18 +3,18 @@
    ===================================================================== */
 
 :root {
-  --bg: #17181c;
-  --panel: #1f2126;
-  --panel-border: #2c2f36;
-  --text: #e9eaec;
-  --text-dim: #9a9ea7;
-  --accent: #f2a83c;
-  --accent-dim: #8a6a35;
+  --bg: #14132a;
+  --panel: #1e1c3a;
+  --panel-border: #37345a;
+  --text: #eeedfa;
+  --text-dim: #aaa7c4;
+  --accent: #a9a5f5;
+  --accent-dim: #6a66b8;
   --gold: #e0b84a;
   --silver: #b9c0c9;
   --bronze: #c98a52;
-  --link: #7fb3f5;
-  --event-icon-colour: #e9eaec;
+  --link: #93b4ff;
+  --event-icon-colour: #eeedfa;
 
   --header-h: 3rem;
   --page-max: 1400px;       /* overall content width */
