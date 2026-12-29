@@ -5,7 +5,8 @@ import { eventIcon } from './icons.js';
 export const STATS = {
   top100: { label: 'Top 100', desc: 'who has the most results within the top 100, for one event or all of them.', event: true, all: true, type: true },
   age: { label: 'Record Age', desc: 'how long the current records have been standing.' },
-  streaks: { label: 'PR Streaks', desc: '"All" counts competitions in a row with a PR; an event counts rounds in a row. Top 200.', event: true, all: true, type: true, mode: true },
+  streaks: { label: 'PR Streaks', desc: 'competitions in a row with a PR in any event. Top 200.', key: 'all/all', mode: true },
+  eventstreaks: { label: 'Event Streaks', desc: 'rounds in a row that were each a PR, in one event. Top 200.', file: 'streaks', event: true, type: true, mode: true },
   prcounting: { label: 'PR Counting', desc: 'best counting times, in events with an ao5 format. Top 200.', event: true, skip: ['333mbf', '333bf', '444bf', '555bf', '666', '777', '333fm'] },
   podiums: { label: 'Podiums & Wins', desc: 'who has won and placed the most. Finals only. Top 200.', event: true, all: true },
   subx: { label: 'Sub-X Clubs', desc: 'who has gone under each mark. The fastest 40 are named.', event: true, type: true },
@@ -15,7 +16,7 @@ export const STATS = {
 
 export const statKey = (stat, event, type, mode) => {
   const s = STATS[stat];
-  const key = s.type ? `${event}/${event === 'all' && s.mode ? 'all' : type}` : s.event ? event : 'all';
+  const key = s.key || (s.type ? `${event}/${type}` : s.event ? event : 'all');
   return s.mode ? `${mode}/${key}` : key;
 };
 
@@ -31,8 +32,8 @@ export function statHtml(stat, tables, { event, type, mode }, person, esc) {
   const who = (r) => person(r[0], r[1], r[2]);
 
   if (stat === 'top100') return table(['#', 'Name', 'Results'], rows.map((r, i) => [i + 1, who(r), r[3]]));
-  if (stat === 'streaks') {
-    return table(['#', 'Name', event === 'all' ? 'Competitions' : 'Rounds', 'From', 'To'],
+  if (stat === 'streaks' || stat === 'eventstreaks') {
+    return table(['#', 'Name', stat === 'streaks' ? 'Competitions' : 'Rounds', 'From', 'To'],
       rows.map((r, i) => [i + 1, who(r), r[3], esc(r[4]), r[5] === null ? 'Current' : esc(r[5])]));
   }
   if (stat === 'prcounting') {
