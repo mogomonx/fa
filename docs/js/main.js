@@ -456,7 +456,7 @@ const LAZY = {
   'tab-events': ['event-table'],
   'tab-individual': ['individual'],
   'tab-overall': ['overall'],
-  'tab-rolling': ['rolling'],
+  'subtab-rolling': ['rolling'],
   'subtab-upcoming': ['upcoming'],
   'subtab-improvement': ['improvement'],
   'subtab-consistency': ['consistency'],
