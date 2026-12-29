@@ -62,7 +62,8 @@ function main() {
       const key = `${e.wcaId}|${e.competitionId}|${e.round}`;
       const singleRank = singleRanks.get(key);
       const averageRank = averageRanks.get(key);
-      const podium = e.pos && e.pos <= 3;
+      // e.podium comes from the Parquet extract; the export fallback only knows the round type.
+      const podium = e.podium ?? Boolean(e.pos && e.pos <= 3 && ['f', 'c'].includes(e.round) && e.single > 0);
 
       const badges = [];
       const prLabel = (n) => (n === 1 ? 'PR' : `PR${n}`);
