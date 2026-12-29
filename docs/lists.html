@@ -26,15 +26,21 @@
       <p class="empty-note" id="lists-status">Loading…</p>
 
       <div id="custom-lists-section" hidden>
-        <div class="panel-controls">
-          <h2 style="margin:0;">Your lists</h2>
+        <div class="lists-bar">
+          <div class="toggle" id="lists-tabs">
+            <button type="button" class="toggle-btn active" data-show="mine">My lists</button>
+            <button type="button" class="toggle-btn" data-show="public">Public lists</button>
+          </div>
+          <input type="search" id="lists-filter" placeholder="Search by name" aria-label="Search lists by name">
           <button type="button" class="csv-btn" id="new-list-btn" hidden>New list</button>
         </div>
-        <p class="board-note" id="login-hint">Log in with WCA to create lists.</p>
-        <div class="home-links" id="my-lists"></div>
-
-        <h2 style="margin-top:2rem;">Public lists</h2>
-        <div class="home-links" id="public-lists"></div>
+        <section id="lists-mine">
+          <p class="board-note" id="login-hint">Log in with WCA to create lists.</p>
+          <div id="my-lists"></div>
+        </section>
+        <section id="lists-public" hidden>
+          <div id="public-lists"></div>
+        </section>
       </div>
     </div>
 
