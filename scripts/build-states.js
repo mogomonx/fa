@@ -60,6 +60,17 @@ const COUNTRIES = {
       canberra: 'ACT', darwin: 'NT',
     },
   },
+  // Two "states": the islands. Regions of each island are read from the city text, then towns.
+  NZ: {
+    regions: [
+      { code: 'NI', names: ['north island', 'northland', 'auckland', 'waikato', 'bay of plenty', 'gisborne', "hawke's bay", 'hawkes bay', 'taranaki', 'manawatu', 'manawatū', 'manawatu-wanganui', 'wellington'] },
+      { code: 'SI', names: ['south island', 'tasman', 'nelson', 'marlborough', 'west coast', 'canterbury', 'otago', 'southland'] },
+    ],
+    cities: Object.fromEntries([
+      ...['whangarei', 'whangārei', 'north shore', 'manukau', 'albany', 'takapuna', 'henderson', 'papakura', 'pukekohe', 'hamilton', 'cambridge', 'tauranga', 'mount maunganui', 'rotorua', 'taupo', 'taupō', 'whakatane', 'napier', 'hastings', 'new plymouth', 'palmerston north', 'whanganui', 'wanganui', 'masterton', 'levin', 'paraparaumu', 'porirua', 'lower hutt', 'upper hutt'].map((c) => [c, 'NI']),
+      ...['christchurch', 'dunedin', 'queenstown', 'invercargill', 'blenheim', 'timaru', 'ashburton', 'rangiora', 'rolleston', 'lincoln', 'oamaru', 'greymouth', 'wanaka', 'wānaka', 'richmond'].map((c) => [c, 'SI']),
+    ]),
+  },
 };
 for (const def of Object.values(COUNTRIES)) {
   def.lookup = new Map();
@@ -109,7 +120,7 @@ async function scanTsv(file, fields, required, onRow) {
 }
 
 // country text/ID in the export -> ISO2 ("Australia" or "AU" -> "AU")
-const countryMap = new Map([['australia', 'AU']]);
+const countryMap = new Map([['australia', 'AU'], ['new zealand', 'NZ']]);
 function toIso(raw) {
   const k = String(raw || '').trim().toLowerCase();
   if (!k) return null;
