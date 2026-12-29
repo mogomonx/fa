@@ -133,6 +133,25 @@ def main():
     if not rows:
         sys.exit("No result rows matched; refusing to write empty files.")
 
+    # Podiums count only in an event's last round at a competition, with 3 or more valid results.
+    recent = datetime.now(timezone.utc).date().toordinal() - 45
+    comps = sorted({r[3] for r in rows if r[10] and r[11] and r[12] and datetime(r[10], r[11], r[12]).toordinal() >= recent})
+    finals = {}
+    if comps:
+        for cid, eid, rid in con.execute(
+            f"""
+            SELECT r.competition_id, r.event_id, r.round_type_id
+            FROM read_parquet('{PARQUET_DIR}/results.parquet') r
+            JOIN read_parquet('{PARQUET_DIR}/round_types.parquet') rt ON rt.id = r.round_type_id
+            WHERE r.competition_id IN (SELECT unnest(?))
+            GROUP BY r.competition_id, r.event_id, r.round_type_id, rt.rank
+            QUALIFY row_number() OVER (PARTITION BY r.competition_id, r.event_id ORDER BY rt.rank DESC) = 1
+                AND count(*) FILTER (WHERE r.best > 0) >= 3
+            """,
+            [comps],
+        ).fetchall():
+            finals[(cid, eid)] = rid
+
     fetched_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     for slug, members in targets:
         entries = []
@@ -151,6 +170,7 @@ def main():
                 "roundName": rname or None,
                 "roundRank": rrank,
                 "pos": pos,
+                "podium": bool(0 < (pos or 0) <= 3 and best > 0 and finals.get((cid, eid)) == rid),
                 "single": best,
                 "average": avg,
                 "attempts": list(attempts) if attempts is not None else None,
