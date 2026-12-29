@@ -13,6 +13,7 @@ import { loadShard, entriesFor } from './person-shards.js';
 import { searchKey, matches } from './search-core.js';
 import { createMap } from './map.js';
 import { STATS, statHtml } from './world-stats.js';
+import { drawTool } from './world-tools.js';
 import { eventPlaces, sumOfRanks, kinch } from './region-records.js';
 import { myWcaId, findPage } from './find-me.js';
 import { isPinned, togglePin } from './pins.js';
@@ -345,6 +346,14 @@ async function drawTable() {
 }
 
 async function drawStat(mine, content) {
+  content.onclick = null;
+  if (STATS[view.stat].tool) {
+    const box = document.createElement('div');
+    content.replaceChildren(box);
+    await myWcaId().then((id) => { me = id; });
+    if (mine === drawing) await drawTool(view.stat, box, { view: { ...view }, index, load, me, esc, eventName });
+    return;
+  }
   try {
     const tables = await load('stats', `${view.region}/${STATS[view.stat].file || view.stat}`);
     if (mine !== drawing) return;
