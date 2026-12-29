@@ -9,6 +9,12 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="home.css">
 <script src="js/theme.js"></script>
+<style>
+.timer-table { margin: 1rem auto; border-collapse: collapse; }
+.timer-table td, .timer-table th { padding: 0.2rem 1rem; }
+#graph { width: 100%; max-width: 600px; }
+#pbs { list-style: none; padding: 0; max-height: 10rem; overflow: auto; }
+</style>
 </head>
 <body class="hub">
   <header class="hub-header">
@@ -20,6 +26,8 @@
       <select id="event" aria-label="Event"></select>
       <select id="session" aria-label="Session"></select>
       <button type="button" id="new-session" class="csv-btn">New session</button>
+      <button type="button" id="rename" class="csv-btn">Rename</button>
+      <button type="button" id="delete-session" class="csv-btn">Delete session</button>
       <label><input type="checkbox" id="inspect"> Inspection</label>
     </div>
     <p id="scramble" style="white-space:pre-line"></p>
@@ -33,6 +41,7 @@
       <button class="csv-btn">Add time</button>
     </form>
     <p id="stats"></p>
+    <label>Target time <input id="target" inputmode="decimal" size="7"></label>
     <p id="warning" role="status"></p>
     <p id="selected"></p>
     <div class="timer-row">
@@ -42,6 +51,15 @@
       <input id="comment" placeholder="Comment on this solve" aria-label="Comment">
     </div>
     <ol id="history" reversed></ol>
+    <table class="timer-table"><thead><tr><th></th><th>Current</th><th>Best</th></tr></thead><tbody id="averages"></tbody></table>
+    <svg id="graph" viewBox="0 0 600 200" role="img" aria-label="Graph of recent times"></svg>
+    <p>Dots are singles, the purple line is ao5, the gold line is ao12, the dashed line is your target.</p>
+    <label>Personal best history <select id="pb-size"></select></label>
+    <ul id="pbs"></ul>
+    <div class="timer-row">
+      <button type="button" id="export" class="csv-btn">Export backup</button>
+      <label>Import a backup or csTimer file <input type="file" id="import" accept=".json,.txt"></label>
+    </div>
   </main>
   <script type="module" src="js/timer.js"></script>
 </body>
