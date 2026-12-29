@@ -12,6 +12,7 @@ import { fetchPage } from './country-pages.js';
 import { loadShard, entriesFor } from './person-shards.js';
 import { searchKey, matches } from './search-core.js';
 import { createMap } from './map.js';
+import { initStates } from './states-page.js';
 import { STATS, statHtml } from './world-stats.js';
 import { drawTool } from './world-tools.js';
 import { fillGroupedList } from './tabs/stats-list.js';
@@ -651,3 +652,6 @@ async function start() {
 }
 
 start();
+
+// "Your state" box under the map (this used to be on the state rankings page).
+initStates();
