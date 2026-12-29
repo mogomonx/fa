@@ -5,16 +5,16 @@ import { eventIcon } from './icons.js';
 export const STATS = {
   top100: { label: 'Top 100', desc: 'who has the most results within the top 100, for one event or all of them.', event: true, all: true, type: true },
   age: { label: 'Record Age', desc: 'how long the current records have been standing.' },
-  streaks: { label: 'PR Streaks', desc: 'competitions in a row with a PR in any event. Top 200.', key: 'all/all', mode: true },
-  eventstreaks: { label: 'Event Streaks', desc: 'rounds in a row that were each a PR, in one event. Top 200.', file: 'streaks', event: true, type: true, mode: true },
-  prcounting: { label: 'PR Counting', desc: 'best counting times, in events with an ao5 format. Top 200.', event: true, skip: ['333mbf', '333bf', '444bf', '555bf', '666', '777', '333fm'] },
-  podiums: { label: 'Podiums & Wins', desc: 'who has won and placed the most. Finals only. Top 200.', event: true, all: true },
+  streaks: { label: 'PR Streaks', desc: 'competitions in a row with a PR in any event. Top 1,000.', key: 'all/all', mode: true },
+  eventstreaks: { label: 'Event Streaks', desc: 'rounds in a row that were each a PR, in one event. Top 1,000.', file: 'streaks', event: true, type: true, mode: true },
+  prcounting: { label: 'PR Counting', desc: 'best counting times, in events with an ao5 format. Top 1,000.', event: true, skip: ['333mbf', '333bf', '444bf', '555bf', '666', '777', '333fm'] },
+  podiums: { label: 'Podiums & Wins', desc: 'who has won and placed the most. Finals only. Top 1,000.', event: true, all: true },
   subx: { label: 'Sub-X Clubs', desc: 'who has gone under each mark. The fastest 40 are named.', event: true, type: true },
-  attendance: { label: 'Attendance', desc: 'who has been to the most competitions. Top 200.' },
+  attendance: { label: 'Attendance', desc: 'who has been to the most competitions. Top 1,000.' },
   h2h: { label: 'Head-to-Head', desc: 'compare up to five people in the events they all have.', tool: true },
   chasing: { label: 'Chasing', desc: 'the person directly above you in each event, in the chosen region.', tool: true, type: true },
   whatif: { label: 'PR What-If', desc: 'try a result and see the national, continental and world rank it would get.', tool: true },
-  consistency: { label: 'Consistency', desc: 'smallest standard deviation, 20 or more results. Top 200.', event: true, type: true },
+  consistency: { label: 'Consistency', desc: 'smallest standard deviation, 20 or more results. Top 1,000.', event: true, type: true },
 };
 
 export const statKey = (stat, event, type, mode) => {
