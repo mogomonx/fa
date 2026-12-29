@@ -1631,3 +1631,45 @@ tbody tr:hover td { background: var(--panel); }
    If you bring one back, delete its group's line here too. */
 body.country-mode .stat-group[data-group="results"],
 body.country-mode .stat-group[data-group="comps"] { display: none; }
+
+/* =====================================================================
+   UI overhaul (batch 2): Lists, Settings and All states pages.
+   Each rule is limited to its own page with :has(). Delete to undo.
+   ===================================================================== */
+.container:has(> #lists-browser, > #settings-back, > #state-map) { max-width: 960px; padding-top: 2rem; }
+.container:has(> #lists-browser, > #settings-back, > #state-map) h2 { font-size: 1.5rem; letter-spacing: -0.02em; }
+.container:has(> #settings-back, > #state-map) .board-note { max-width: 65ch; font-size: 0.9rem; line-height: 1.55; }
+
+/* Lists: one row per list, inside a single framed block */
+#lists-browser .home-links {
+  grid-template-columns: 1fr;
+  gap: 0;
+  border: 2px solid var(--panel-border);
+  background: var(--panel);
+}
+#lists-browser .home-links:empty { display: none; }
+#lists-browser .home-links > * { border: 0; border-bottom: 1px solid var(--panel-border); border-radius: 0; }
+#lists-browser .home-links > :last-child { border-bottom: 0; }
+#lists-browser .home-links > :hover { box-shadow: inset 4px 0 0 var(--accent); }
+
+/* Settings: each section starts with a rule */
+.container:has(> #settings-back) > h2 {
+  border-top: 2px solid var(--panel-border);
+  padding-top: 1.5rem;
+}
+.container:has(> #settings-back) :is(input.date-input, select) { padding: 0.55rem 0.75rem; }
+#settings-grid label {
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  padding: 0.6rem 0.8rem;
+}
+
+/* All states: map in a frame, region buttons in an even grid */
+#state-map { max-width: none; border: 2px solid var(--panel-border); background: var(--panel); padding: 1rem; }
+#state-map svg { max-width: 720px; margin: 0 auto; }
+.container:has(> #state-map) .state-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 0.6rem;
+}
+.container:has(> #state-map) .state-btn { text-align: center; padding: 0.8rem; }
