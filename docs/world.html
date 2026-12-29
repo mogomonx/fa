@@ -9,6 +9,7 @@
 <script src="js/theme.js"></script>
 <style>
   .world-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }
+  .world-bar[hidden], .world-bar [hidden] { display: none; }
   .world-head { margin: 1rem 0; }
   #world-search { width: 100%; max-width: 400px; box-sizing: border-box; margin-bottom: 0.75rem; background: var(--panel); color: var(--text); border: 1px solid var(--panel-border); border-radius: 8px; padding: 0.6rem 0.9rem; font-size: 0.95rem; }
   .map-bar { justify-content: center; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.75rem; }
@@ -54,11 +55,23 @@
           <button type="button" class="toggle-btn" data-view="rank">Rankings</button>
           <button type="button" class="toggle-btn" data-view="sor">Sum of Ranks</button>
           <button type="button" class="toggle-btn" data-view="kinch">Kinch</button>
+          <button type="button" class="toggle-btn" data-view="vs" hidden>Country vs country</button>
           <button type="button" class="toggle-btn" data-view="misc">Misc</button>
         </div>
         <div class="toggle" id="world-type">
           <button type="button" class="toggle-btn" data-type="single">Single</button>
           <button type="button" class="toggle-btn" data-type="average">Average</button>
+        </div>
+      </div>
+      <div class="world-bar" id="world-vs" hidden>
+        <div class="toggle" id="world-level">
+          <button type="button" class="toggle-btn" data-level="countries">Countries</button>
+          <button type="button" class="toggle-btn" data-level="continents">Continents</button>
+        </div>
+        <div class="toggle" id="world-board">
+          <button type="button" class="toggle-btn" data-board="kinch">Kinch</button>
+          <button type="button" class="toggle-btn" data-board="sor">Sum of Ranks</button>
+          <button type="button" class="toggle-btn" data-board="rank">By event</button>
         </div>
       </div>
       <div class="stat-list" id="world-stat-list" hidden></div>
