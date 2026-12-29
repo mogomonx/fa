@@ -1753,23 +1753,17 @@ main #world-profile .board { border-radius: 2px; }
   #admin-body .admin-section:nth-of-type(n+3) { grid-column: 1 / -1; }
 }
 
-/* Lists page. js/lists-page.js puts a .home-links grid INSIDE #my-lists and #public-lists,
-   so the two outer boxes must stay plain blocks. */
-#lists-browser h2 { width: 100%; margin: 0; text-align: center; }
-#lists-browser .panel-controls { justify-content: center; }
-#lists-browser .board-note, #lists-browser .empty-note { text-align: center; }
-#my-lists, #public-lists { display: block; }
-#lists-browser .home-links .home-links { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0.75rem; }
-#lists-browser .list-card {
-  display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 0.9rem;
-  min-width: 0; padding: 1.1rem; text-align: center;
-  background: var(--panel); border: 2px solid var(--panel-border); border-radius: 2px;
-}
-#lists-browser .list-card:hover { border-color: var(--accent); }
-#lists-browser .card-main { display: flex; flex-direction: column; gap: 0.35rem; max-width: 100%; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-#lists-browser .card-main strong { font-size: 1.15rem; }
-/* Centre short rows, buttons and headings on the same line */
-#lists-browser .home-links .home-links { display: flex; flex-wrap: wrap; justify-content: center; }
-#lists-browser .home-links .list-card { width: 280px; max-width: 100%; }
-#lists-browser .list-card > button { align-self: center; margin: 0; }
-#lists-browser #public-lists { margin-top: 1rem; }
+/* Lists page: a toolbar (tabs, search, new list) over a left-aligned grid of cards */
+.lists-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding-bottom: 1rem; margin-bottom: 1.5rem; border-bottom: 2px solid var(--panel-border); }
+#lists-filter { flex: 1; min-width: 11rem; padding: 0.55rem 0.8rem; background: var(--panel); color: var(--text); border: 1px solid var(--panel-border); border-radius: 2px; }
+#lists-browser h3 { font-size: 0.95rem; color: var(--text-dim); margin: 1.5rem 0 0.6rem; }
+#lists-browser .list-section:first-child h3 { margin-top: 0; }
+#lists-browser .empty-note { margin: 0; }
+#lists-browser .home-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 0.75rem; }
+#lists-browser .list-card { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; padding: 1rem; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 2px; }
+#lists-browser .list-card > strong { font-size: 1.15rem; overflow-wrap: anywhere; }
+#lists-browser .list-tags { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+#lists-browser .list-tags span { font-size: 0.75rem; padding: 0.15rem 0.5rem; border: 1px solid var(--panel-border); color: var(--text-dim); }
+#lists-browser .list-actions { display: flex; gap: 0.5rem; margin-top: auto; }
+#lists-browser .list-actions > * { flex: 1; text-align: center; text-decoration: none; margin: 0; padding: 0.5rem; }
+#lists-browser .list-open { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 700; }
