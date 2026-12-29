@@ -15,7 +15,7 @@
 const GROUPS = [
   ['records', 'Records', ['farcounts', 'history', 'age']],
   ['streaks', 'PRs and streaks', ['streaks', 'streaks-event', 'eventstreaks', 'prcount', 'prcounting']],
-  ['results', 'Results and form', ['top100', 'podiums', 'subx', 'consistency', 'improvement']],
+  ['results', 'Results and form', ['rolling', 'top100', 'podiums', 'subx', 'consistency', 'improvement']],
   ['compare', 'Compare people', ['h2h', 'nemesis', 'chasing']],
   ['whatif', 'What-If', ['prwhatif', 'whatif']],
   ['comps', 'Competitions', ['upcoming', 'attendance']],
