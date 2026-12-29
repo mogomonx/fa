@@ -103,7 +103,7 @@ function findPosition(list, wcaId) {
 const num = (v) => (v == null ? '—' : v);
 
 // Records table laid out like the WCA profile, symmetric around the results:
-const STATE_NAMES = { nsw: 'New South Wales', vic: 'Victoria', qld: 'Queensland', wa: 'Western Australia', sa: 'South Australia', tas: 'Tasmania', act: 'ACT', nt: 'Northern Territory' };
+const STATE_NAMES = { nsw: 'New South Wales', vic: 'Victoria', qld: 'Queensland', wa: 'Western Australia', sa: 'South Australia', tas: 'Tasmania', act: 'ACT', nt: 'Northern Territory', ni: 'North Island', si: 'South Island' };
 // "Queensland rank" on a state page, "Group" on a list.
 function rankLabel() {
   const state = store.listKind === 'state' && new URLSearchParams(location.search).get('list')?.split('-')[2];
@@ -321,7 +321,7 @@ function renderProfile(wcaId) {
   if (personal) renderNameSettings(container, store.personalListId);
 
   // Admins looking at a person on a state list get their state and name tools.
-  if (store.listKind === 'state') {
+  if (store.listKind === 'state' && new URLSearchParams(location.search).get('list')?.startsWith('state-au-')) {
     import('../admin-person.js').then((m) => m.mountAdminPanel(container, wcaId)).catch(() => {});
   }
 }
