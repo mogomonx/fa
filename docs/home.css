@@ -77,3 +77,10 @@
   column-gap: 0.9rem;
 }
 #my-profile-card:has(.profile-avatar:not([hidden])) .profile-avatar { grid-row: span 2; width: 2.75rem; height: 2.75rem; }
+
+.brand { display: flex; align-items: center; gap: 0.6rem; }
+.brand img { width: 2rem; height: 2rem; }
+.timer-row { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.6rem; margin: 0.6rem 0; }
+#history { display: inline-block; text-align: left; max-height: 14rem; overflow: auto; padding-left: 3rem; }
+#history button { background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; }
+#history button[aria-pressed="true"] { color: var(--accent); font-weight: 700; }
