@@ -202,6 +202,13 @@ jobs:
             node scripts/build-rankings.js "$s"
           done
           node scripts/upload-lists.js --files=rankings.json $SLUGS
+          # Recent activity daily too, so the newest competition shows. A failure keeps the old feed.
+          if [ "$CONVERT_OUTCOME" = "success" ] && PARQUET_DIR=build/parquet python scripts/extract-from-parquet.py $SLUGS; then
+            for s in $SLUGS; do
+              node scripts/build-recent-activity.js "$s"
+            done
+            node scripts/upload-lists.js --files=recent-activity.json $SLUGS
+          fi
 
       # Everything below reads the Parquet files when possible:
       #   full mode    -> the Parquet files made a moment ago (build/parquet)
