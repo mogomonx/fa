@@ -70,7 +70,9 @@ export function renderRecentActivity() {
     container.innerHTML = '<p class="empty-note">No data yet (needs the full build to have run).</p>';
     return;
   }
-  const items = data.items || [];
+  // PRs first, then PR2/PR3 and podiums, each by first name.
+  const group = (r) => (r.badges.some((b) => /^PR1?(?!\d)/.test(b)) ? 0 : 1);
+  const items = [...(data.items || [])].sort((a, b) => group(a) - group(b) || a.name.localeCompare(b.name) || (b.date || '').localeCompare(a.date || ''));
   note.textContent = `PRs (including PR2 and PR3) and podium finishes in the last ${data.windowDays || 14} days.`;
   if (items.length === 0) {
     container.innerHTML = '<p class="empty-note">Nothing in the last two weeks.</p>';
