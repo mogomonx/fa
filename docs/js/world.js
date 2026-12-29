@@ -5,6 +5,7 @@
 // What is on screen is in the address, so Back and shared links work:
 //   #<region>/rank/<event>/<single|average>   #<region>/sor/<single|average>
 //   #<region>/kinch                           #person/<WCA ID>
+//   #<region>/vs/<countries|continents|states>/<kinch|sor|rank>/<event>/<single|average>
 //   #<region>/misc   #<region>/misc/<stat>/<event>/<type>/<best|current>
 //   #map  #map/<continent>  #map/<continent>/<country>   (the page opens on the map)
 import { fetchPage } from './country-pages.js';
@@ -12,6 +13,7 @@ import { loadShard, entriesFor } from './person-shards.js';
 import { searchKey, matches } from './search-core.js';
 import { createMap } from './map.js';
 import { STATS, statHtml } from './world-stats.js';
+import { eventPlaces, sumOfRanks, kinch } from './region-records.js';
 import { isPinned, togglePin } from './pins.js';
 import { activeEvents, SINGLE_ONLY_EVENTS } from './rankings-core.js';
 import { eventIcon } from './icons.js';
@@ -23,6 +25,13 @@ const CONTINENTS = {
 };
 // The WCA's codes for people representing several countries.
 const MULTI = { xa: 'Asia', xe: 'Europe', xf: 'Africa', xm: 'the Americas', xn: 'North America', xo: 'Oceania', xs: 'South America', xw: 'the world' };
+// Countries with state rankings, and their states.
+const STATES = {
+  au: { nsw: 'New South Wales', vic: 'Victoria', qld: 'Queensland', wa: 'Western Australia', sa: 'South Australia', tas: 'Tasmania', act: 'Australian Capital Territory', nt: 'Northern Territory' },
+};
+// Which things can be compared on a region's page.
+const levelsFor = (region) => region === 'world' ? ['countries', 'continents']
+  : CONTINENTS[region] ? ['countries'] : STATES[region] ? ['states'] : [];
 const EVENT_NAMES = new Map(activeEvents(new Date('2100-01-01')).map((e) => [e.id, e.name]));
 const countryNames = new Intl.DisplayNames(['en'], { type: 'region' });
 
@@ -54,11 +63,12 @@ function load(folder, file) {
 }
 
 let index = null;
-let view = { region: 'world', view: 'rank', event: '333', type: 'single', stat: null, mode: 'best' };
+let view = { region: 'world', view: 'rank', event: '333', type: 'single', stat: null, mode: 'best', level: 'countries', board: 'kinch' };
 let shownPages = 1;
 let drawing = 0; // a newer draw makes older ones give up
 
 function hashFor(v) {
+  if (v.view === 'vs') return `#${v.region}/vs/${v.level}/${v.board}/${v.event}/${v.type}`;
   if (v.view === 'kinch') return `#${v.region}/kinch`;
   if (v.view === 'sor') return `#${v.region}/sor/${v.type}`;
   if (v.view === 'misc') return v.stat ? `#${v.region}/misc/${v.stat}/${v.event}/${v.type}/${v.mode}` : `#${v.region}/misc`;
@@ -73,8 +83,16 @@ function readHash() {
   const [region, what, a, b] = parts;
   const next = { ...view };
   next.region = index.regions[region] ? region : 'world';
-  next.view = ['rank', 'sor', 'kinch', 'misc'].includes(what) ? what : 'rank';
-  if (next.view === 'rank') {
+  next.view = ['rank', 'sor', 'kinch', 'misc', 'vs'].includes(what) ? what : 'rank';
+  const levels = levelsFor(next.region);
+  if (next.view === 'vs' && !levels.length) next.view = 'rank';
+  if (next.view === 'vs') {
+    const [, , , board, event, type] = parts;
+    next.level = levels.includes(a) ? a : levels[0];
+    next.board = ['kinch', 'sor', 'rank'].includes(board) ? board : 'kinch';
+    if (index.events.includes(event)) next.event = event;
+    next.type = type === 'average' && !(next.board === 'rank' && SINGLE_ONLY_EVENTS.has(next.event)) ? 'average' : 'single';
+  } else if (next.view === 'rank') {
     if (index.events.includes(a)) next.event = a;
     next.type = b === 'average' && !SINGLE_ONLY_EVENTS.has(next.event) ? 'average' : 'single';
   } else if (next.view === 'sor') {
@@ -127,7 +145,16 @@ function drawControls() {
   for (const b of $('world-view').children) b.classList.toggle('active', b.dataset.view === view.view);
   const onMisc = view.view === 'misc';
   const misc = onMisc ? STATS[view.stat] : null;
-  $('world-type').hidden = view.view === 'kinch' || (onMisc && !misc?.type) || (misc?.mode && view.event === 'all');
+  const onVs = view.view === 'vs';
+  const levels = levelsFor(view.region);
+  const vsButton = $('world-view').querySelector('[data-view="vs"]');
+  vsButton.hidden = !levels.length;
+  vsButton.textContent = levels[0] === 'states' ? 'State vs state' : 'Country vs country';
+  $('world-vs').hidden = !onVs;
+  $('world-level').hidden = levels.length < 2;
+  for (const b of $('world-level').children) b.classList.toggle('active', b.dataset.level === view.level);
+  for (const b of $('world-board').children) b.classList.toggle('active', b.dataset.board === view.board);
+  $('world-type').hidden = view.view === 'kinch' || (onVs && view.board === 'kinch') || (onMisc && !misc?.type) || (misc?.mode && view.event === 'all');
   $('world-stat-list').hidden = !onMisc || !!misc;
   $('world-stat-head').hidden = !misc;
   $('world-mode').hidden = !misc?.mode;
@@ -140,10 +167,10 @@ function drawControls() {
   $('world-pin').textContent = isPinned(pinHref()) ? 'Unpin from home' : 'Pin to home';
   for (const b of $('world-type').children) {
     b.classList.toggle('active', b.dataset.type === view.type);
-    b.disabled = view.view === 'rank' && b.dataset.type === 'average' && SINGLE_ONLY_EVENTS.has(view.event);
+    b.disabled = (view.view === 'rank' || (onVs && view.board === 'rank')) && b.dataset.type === 'average' && SINGLE_ONLY_EVENTS.has(view.event);
   }
   const picker = $('world-events');
-  picker.hidden = !(view.view === 'rank' || misc?.event);
+  picker.hidden = !(view.view === 'rank' || misc?.event || (onVs && view.board === 'rank'));
   const allButton = misc?.all ? `<button type="button" class="event-btn${view.event === 'all' ? ' active' : ''}" data-event="all">All</button>` : '';
   picker.innerHTML = allButton + index.events.filter((id) => !misc?.skip?.includes(id))
     .map((id) => `<button type="button" class="event-btn${id === view.event ? ' active' : ''}" data-event="${esc(id)}" title="${esc(eventName(id))}" aria-label="${esc(eventName(id))}">${eventIcon(id, eventName(id), { title: false })}</button>`)
@@ -153,12 +180,77 @@ function drawControls() {
   document.title = `${where} rankings`;
 }
 
+// Each compared region with its records. States come from the state pages' own rankings.
+async function recordsFor() {
+  if (view.level === 'states') {
+    const names = STATES[view.region];
+    const found = await Promise.all(Object.keys(names).map(async (state) => {
+      const slug = `state-${view.region}-${state}`;
+      try {
+        const { events } = await load(slug, 'rankings');
+        const bests = Object.fromEntries(events.map((e) => [e.id, [e.single[0]?.value, e.average[0]?.value]]));
+        return { code: state, name: names[state], href: `index.html?list=${slug}`, bests };
+      } catch (err) {
+        if (err.missing) return null;
+        throw err;
+      }
+    }));
+    return found.filter(Boolean);
+  }
+  const all = await load('rank', 'records');
+  const wanted = (code) => view.level === 'continents' ? Boolean(CONTINENTS[code])
+    : code !== 'world' && !CONTINENTS[code] && !MULTI[code] && (view.region === 'world' || index.continents?.[code] === view.region);
+  return Object.keys(all).filter(wanted).map((code) => ({
+    code,
+    name: `${code.length === 2 ? flagEmoji(code.toUpperCase()) || '' : ''} ${regionName(code)}`.trim(),
+    href: `#${code}/rank/333/single`,
+    bests: all[code],
+  }));
+}
+
+async function drawVersus(mine, content) {
+  try {
+    const records = await recordsFor();
+    if (mine !== drawing) return;
+    const by = new Map(records.map((r) => [r.code, r]));
+    const nameTd = (code) => `<td class="name-cell"><a class="name-link" href="${esc(by.get(code).href)}">${esc(by.get(code).name)}</a></td>`;
+    const heads = (ids) => ids.map((id) => `<th title="${esc(eventName(id))}">${eventIcon(id, eventName(id))}</th>`).join('');
+    const i = view.type === 'average' ? 1 : 0;
+    let head;
+    let rows;
+    if (view.board === 'rank') {
+      head = '<th>#</th><th class="name-header">Region</th><th>Record</th>';
+      rows = eventPlaces(records, view.event, i).have.map((r) =>
+        `${placeCell(r.place)}${nameTd(r.code)}<td class="result-cell">${formatResultLike(r.value, { id: view.event }, i === 1)}</td>`);
+    } else if (view.board === 'sor') {
+      const table = sumOfRanks(records, index.events, i);
+      head = `<th>#</th><th class="name-header">Region</th><th>Total</th>${heads(table.events)}`;
+      rows = table.rows.map((r, n) => `${placeCell(n + 1)}${nameTd(r.code)}<td class="result-cell">${r.total}</td>` +
+        r.cells.map((c) => `<td class="${c.none ? 'rank-none' : ''}">${c.place}</td>`).join(''));
+    } else {
+      const table = kinch(records, index.events);
+      head = `<th>#</th><th class="name-header">Region</th><th>Score</th>${heads(table.events)}`;
+      rows = table.rows.map((r, n) => `${placeCell(n + 1)}${nameTd(r.code)}<td class="result-cell" style="color:${kinchColor(r.score)}">${r.score.toFixed(2)}</td>` +
+        r.scores.map((s) => `<td style="color:${kinchColor(s)}">${s.toFixed(2)}</td>`).join(''));
+    }
+    content.innerHTML = rows.length
+      ? `<p class="board-note">Only each region's records count.</p>
+        <div class="scroll-table"><table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => `<tr>${r}</tr>`).join('')}</tbody></table></div>`
+      : '<p class="empty-note">No results yet.</p>';
+  } catch (err) {
+    if (mine !== drawing) return;
+    console.error(err);
+    content.innerHTML = '<p class="empty-note">Could not load this table. Please try again.</p>';
+  }
+}
+
 async function drawTable() {
   const mine = ++drawing;
   const content = $('world-content');
   const more = $('world-more');
   more.hidden = true;
   if (shownPages === 1) content.innerHTML = '<p class="empty-note">Loading…</p>';
+  if (view.view === 'vs') return drawVersus(mine, content);
   if (view.view === 'misc') {
     if (view.stat) return drawStat(mine, content);
     content.innerHTML = '';
@@ -434,6 +526,8 @@ async function start() {
   });
   $('world-region').addEventListener('change', (e) => go({ region: e.target.value }));
   $('world-view').addEventListener('click', (e) => e.target.dataset.view && go({ view: e.target.dataset.view, stat: null }));
+  $('world-level').addEventListener('click', (e) => e.target.dataset.level && go({ level: e.target.dataset.level }));
+  $('world-board').addEventListener('click', (e) => e.target.dataset.board && go({ board: e.target.dataset.board }));
   $('world-type').addEventListener('click', (e) => e.target.dataset.type && go({ type: e.target.dataset.type }));
   $('world-events').addEventListener('click', (e) => {
     const button = e.target.closest('[data-event]');
