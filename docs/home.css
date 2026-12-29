@@ -67,3 +67,13 @@
 .hub-main:has(#next-comp[hidden]) { grid-template-columns: minmax(0, 560px); justify-content: center; }
 .hub-main:has(#next-comp[hidden]) > section { display: none; }
 @media (max-width: 760px) { .hub-side { order: -1; } }
+
+/* My profile: picture beside the text, so the card is no taller than the others */
+#my-profile-card:has(.profile-avatar:not([hidden])) {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: center;
+  align-items: center;
+  column-gap: 0.9rem;
+}
+#my-profile-card:has(.profile-avatar:not([hidden])) .profile-avatar { grid-row: span 2; width: 2.75rem; height: 2.75rem; }
