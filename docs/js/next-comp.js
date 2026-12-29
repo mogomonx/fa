@@ -1,5 +1,7 @@
 // Home page: shows your next competition and your times to beat.
 // Needs a login and a built "My profile". Otherwise the panel stays hidden.
+import { eventIcon } from './icons.js';
+
 const box = document.getElementById('next-comp');
 
 function add(tag, text, className) {
@@ -38,6 +40,9 @@ async function show() {
   add('h3', comp.name);
   add('div', `${comp.city} · ${comp.date}`);
   add('div', days === 0 ? 'On now!' : `${days} ${days === 1 ? 'day' : 'days'} to go`, 'days');
+
+  const icons = add('div', '', 'comp-icons');
+  icons.innerHTML = myEvents.map((id) => eventIcon(id, rankings.events.find((e) => e.id === id)?.name)).join('');
 
   for (const id of myEvents) {
     const event = rankings.events.find((e) => e.id === id);
