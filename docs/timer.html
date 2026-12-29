@@ -15,10 +15,15 @@
     <a href="home.html">Home</a>
   </header>
   <main class="timer-main">
-    <p id="scramble"></p>
+    <select id="event" aria-label="Event"></select>
+    <p id="scramble" style="white-space:pre-line"></p>
     <div id="pad"><div id="time">0.00</div><p>Hold space (or press here), then let go to start</p></div>
     <p id="stats"></p>
+    <p id="warning" role="status"></p>
+    <button type="button" id="plus2" class="csv-btn">+2</button>
+    <button type="button" id="dnf" class="csv-btn">DNF</button>
     <button type="button" id="undo" class="csv-btn">Delete last solve</button>
+    <ol id="history" reversed style="display:inline-block;text-align:left;max-height:14rem;overflow:auto;padding-left:3rem"></ol>
   </main>
   <script type="module" src="js/timer.js"></script>
 </body>
