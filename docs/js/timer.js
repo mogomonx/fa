@@ -1,5 +1,7 @@
 // Practice timer. Solves are saved in this browser only (localStorage).
 // Scrambles are random moves, NOT the official random-state scrambles used at competitions.
+import { setupExtras } from './timer-stats.js';
+
 const KEY = 'fa-timer-v1';
 const EVENTS = { '333': '3x3', '222': '2x2', '444': '4x4', '555': '5x5', '666': '6x6', '777': '7x7', '333oh': '3x3 one-handed', pyram: 'Pyraminx', skewb: 'Skewb', minx: 'Megaminx', fto: 'FTO' };
 const HOLD_MS = 300;
@@ -66,7 +68,8 @@ export function format(cs) {
 export function average(solves, n) {
   if (solves.length < n) return null;
   let v = solves.slice(-n).map(value).sort((a, b) => a - b);
-  if (n >= 5) v = v.slice(1, -1);
+  const trim = n >= 5 ? Math.ceil(n * 0.05) : 0; // best and worst 5%
+  v = v.slice(trim, n - trim);
   return v.includes(Infinity) ? Infinity : Math.round(v.reduce((a, b) => a + b, 0) / v.length);
 }
 
@@ -117,8 +120,6 @@ function start() {
     const last = list.at(-1);
     $('time').textContent = last ? shown(last) : '0.00';
     const sel = selected();
-    const best = list.length ? format(Math.min(...list.map(value))) : '-';
-    $('stats').textContent = `Solves ${list.length} | Best ${best} | mo3 ${format(average(list, 3))} | ao5 ${format(average(list, 5))} | ao12 ${format(average(list, 12))}`;
     $('history').replaceChildren(...list.map((x, i) => {
       const li = document.createElement('li');
       li.value = i + 1;
@@ -134,8 +135,9 @@ function start() {
     $('selected').textContent = sel ? `Solve ${list.indexOf(sel) + 1}: ${shown(sel)}. ${sel.s}` : '';
     $('comment').value = sel?.c || '';
     $('comment').disabled = !sel;
-    $('session').replaceChildren(...Array.from({ length: sessions() }, (_, i) => new Option(`Session ${i + 1}`, i + 1)));
+    $('session').replaceChildren(...Array.from({ length: sessions() }, (_, i) => new Option(data.names?.[i ? `${event}|${i + 1}` : event] || `Session ${i + 1}`, i + 1)));
     $('session').value = session();
+    render(list);
     for (const id of ['plus2', 'dnf', 'undo']) $(id).disabled = !sel;
   }
 
@@ -144,6 +146,7 @@ function start() {
     $('scramble').textContent = scrambles[at];
     $('prev').disabled = at === 0;
   };
+  const render = setupExtras({ data, event: () => event, session, known: Object.keys(EVENTS), save: () => save(), draw, idle: () => phase === 'idle' });
   const next = () => {
     if (at >= scrambles.length - 1) scrambles.push(scramble(event));
     at = scrambles.length === 1 ? 0 : at + 1;
