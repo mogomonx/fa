@@ -1,0 +1,161 @@
+name: Update World Rankings
+
+# Builds everything world.html reads and uploads it to R2. Its own workflow and queue,
+# so this long run never holds up a list build in update-custom-lists.yml.
+# A failed step turns the run red; the others still run and R2 keeps the older files.
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: world-build
+  cancel-in-progress: false
+
+jobs:
+  world:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Work out export URL
+        id: export-url
+        run: |
+          TSV_URL=$(node scripts/get-export-url.js 2>/tmp/export-url.err | tail -n 1 | tr -d '\r\n' || true)
+
+          if [[ "$TSV_URL" != http* ]]; then
+            echo "Node script gave no URL ($(cat /tmp/export-url.err 2>/dev/null)). Trying curl..."
+            TSV_URL=$(curl -fsSL -A "WCA-Parquet-Builder/1.0" \
+              https://www.worldcubeassociation.org/api/v0/export/public \
+              | jq -r '.tsv_url // empty' | tr -d '\r\n' || true)
+          fi
+
+          if [[ "$TSV_URL" != http* ]]; then
+            echo "ERROR: could not resolve the WCA export URL."
+            exit 1
+          fi
+
+          echo "Resolved export URL: $TSV_URL"
+          echo "url=$TSV_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download WCA results export
+        env:
+          EXPORT_URL: ${{ steps.export-url.outputs.url }}
+        run: |
+          if [ -z "$EXPORT_URL" ]; then
+            echo "ERROR: EXPORT_URL is empty; refusing to run curl."
+            exit 1
+          fi
+          rm -rf /tmp/wca-export /tmp/wca-export.zip
+          mkdir -p /tmp/wca-export
+          curl -fL --retry 3 --retry-delay 5 -A "WCA-Parquet-Builder/1.0" "$EXPORT_URL" -o /tmp/wca-export.zip
+          unzip -q -o /tmp/wca-export.zip -d /tmp/wca-export
+          echo "Extracted files:"
+          ls -la /tmp/wca-export
+
+      - name: Convert TSVs to Parquet
+        id: convert
+        env:
+          WCA_EXPORT_DIR: /tmp/wca-export
+          PARQUET_OUTPUT_DIR: build/parquet
+        run: |
+          pip install duckdb
+          echo "Commit: $GITHUB_SHA"
+          sha256sum scripts/convert-to-parquet.py
+          python scripts/convert-to-parquet.py
+
+      # Everyone's results and official ranks in small files, for worldwide profiles
+      # (scripts/build-world-profiles.py).
+      - name: Build and upload world profiles
+        if: ${{ !cancelled() && steps.convert.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          aws configure set default.s3.max_concurrent_requests 50
+          PARQUET_DIR=build/parquet python scripts/build-world-profiles.py
+          aws s3 cp build/world/people/ s3://wca-parquet-data/pages/people/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+      # Event rankings for the world, continents and countries, in pages
+      # (scripts/build-world-rankings.py). Only changed pages are uploaded, and the list of
+      # what is uploaded (rank-manifest.json) is saved last.
+      - name: Build and upload world rankings
+        if: ${{ !cancelled() && steps.convert.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          aws s3 cp s3://wca-parquet-data/pages/rank-manifest.json build/rank-manifest.previous.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}" || echo "No earlier manifest: uploading every page."
+          aws configure set default.s3.max_concurrent_requests 50
+          PARQUET_DIR=build/parquet WCA_EXPORT_DIR=/tmp/wca-export python scripts/build-world-rankings.py
+          aws s3 cp build/world/rank/ s3://wca-parquet-data/pages/rank/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+          aws s3 cp build/world/rank-manifest.json s3://wca-parquet-data/pages/rank-manifest.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+      # Sum of Ranks and Kinch for the same regions (scripts/build-world-totals.js), from the
+      # bests the step above saved. Only changed pages are uploaded.
+      - name: Build and upload world Sum of Ranks and Kinch
+        if: ${{ !cancelled() && steps.convert.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          aws configure set default.s3.max_concurrent_requests 50
+          aws s3 cp s3://wca-parquet-data/pages/totals-manifest.json build/totals-manifest.previous.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}" || echo "No earlier manifest: uploading every page."
+          node --max-old-space-size=8000 scripts/build-world-totals.js
+          aws s3 cp build/world/totals/ s3://wca-parquet-data/pages/totals/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+          aws s3 cp build/world/totals-manifest.json s3://wca-parquet-data/pages/totals-manifest.json \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+      # The name search index for world.html (scripts/build-world-search.py).
+      - name: Build and upload world name search
+        if: ${{ !cancelled() && steps.convert.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          aws configure set default.s3.max_concurrent_requests 50
+          PARQUET_DIR=build/parquet python scripts/build-world-search.py
+          aws s3 cp build/world/search/ s3://wca-parquet-data/pages/search/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+      # Misc tables for world.html (scripts/build-world-stats.py).
+      - name: Build and upload world stats
+        if: ${{ !cancelled() && steps.convert.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          pip install --quiet duckdb
+          aws configure set default.s3.max_concurrent_requests 50
+          PARQUET_DIR=build/parquet WCA_EXPORT_DIR=/tmp/wca-export python scripts/build-world-stats.py
+          aws s3 cp build/world/stats/ s3://wca-parquet-data/pages/stats/ --recursive --only-show-errors \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
