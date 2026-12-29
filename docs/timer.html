@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://esm.sh https://cdn.jsdelivr.net/npm/ 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self' https://xqneepovezwhsbiqggdv.supabase.co https://wca-parquet.fawcastats.workers.dev https://pub-968764766d9f40a8b51a059fe21a1a34.r2.dev https://cdn.jsdelivr.net https://www.worldcubeassociation.org; img-src 'self' data: https://*.worldcubeassociation.org; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Timer</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="home.css">
+<script src="js/theme.js"></script>
+</head>
+<body class="hub">
+  <header class="hub-header">
+    <strong>Timer</strong>
+    <a href="home.html">Home</a>
+  </header>
+  <main class="timer-main">
+    <p id="scramble"></p>
+    <div id="pad"><div id="time">0.00</div><p>Hold space (or press here), then let go to start</p></div>
+    <p id="stats"></p>
+    <button type="button" id="undo" class="csv-btn">Delete last solve</button>
+  </main>
+  <script type="module" src="js/timer.js"></script>
+</body>
+</html>
