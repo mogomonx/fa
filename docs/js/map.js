@@ -59,6 +59,14 @@ export async function createMap({ box, bar, index, regionName, open }) {
     stateLayers.set(country, layer);
   }
 
+  // A country's box can miss a far-off state (Tasmania), so take in the state boxes too.
+  const boxOf = (code) => {
+    const all = [countries.get(code).box, ...(data.states?.[code] || []).map((s) => s.box)];
+    const x = Math.min(...all.map((b) => b[0]));
+    const y = Math.min(...all.map((b) => b[1]));
+    return [x, y, Math.max(...all.map((b) => b[0] + b[2])) - x, Math.max(...all.map((b) => b[1] + b[3])) - y];
+  };
+
   let view = [...data.world];
   let frame = null;
   let current = { continent: null, country: null };
@@ -128,6 +136,11 @@ export async function createMap({ box, bar, index, regionName, open }) {
       for (const s of states) pickState.add(new Option(s.name, s.c));
       pickState.addEventListener('change', () => pickState.value && openState(country, pickState.value));
       parts.push(pickState);
+      const whole = document.createElement('a');
+      whole.className = 'csv-btn';
+      whole.href = `index.html?list=country-${country}`;
+      whole.textContent = `All of ${regionName(country)}: records and stats`;
+      parts.push(whole);
     }
     const select = document.createElement('select');
     select.setAttribute('aria-label', continent ? 'Choose a country' : 'Choose a continent');
@@ -177,7 +190,7 @@ export async function createMap({ box, bar, index, regionName, open }) {
 
   setView(view);
   // Coming back from a state page with the Back button, redraw where the address says.
-  window.addEventListener('pageshow', (e) => e.persisted && current.country && setView(framed(countries.get(current.country).box, 1.1)));
+  window.addEventListener('pageshow', (e) => e.persisted && current.country && setView(framed(boxOf(current.country), 1.1)));
 
   return {
     // Zooms to what the address says. `continent` and `country` may be missing.
@@ -192,7 +205,7 @@ export async function createMap({ box, bar, index, regionName, open }) {
       }
       for (const [code, layer] of stateLayers) layer.setAttribute('display', code === current.country ? 'inline' : 'none');
       drawBar();
-      zoomTo(shape ? framed(shape.box, data.states?.[country] ? 1.1 : 1.8) : known ? framed(data.continents[known], 1.05) : framed(data.world, 1));
+      zoomTo(shape ? framed(boxOf(country), data.states?.[country] ? 1.1 : 1.8) : known ? framed(data.continents[known], 1.05) : framed(data.world, 1));
     },
   };
 }
