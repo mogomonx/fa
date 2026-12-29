@@ -28,7 +28,7 @@ MAX_AGE_DAYS = float(os.environ.get("PARQUET_MAX_AGE_DAYS", "3"))
 
 # persons.country_id / competitions.country_id hold the country NAME in the export;
 # accept the ISO code as well. Add an entry here when build-states.js gets a new country.
-ALIASES = {"AU": ["australia", "au"]}
+ALIASES = {"AU": ["australia", "au"], "NZ": ["new zealand", "nz"]}
 
 
 def check_freshness():
