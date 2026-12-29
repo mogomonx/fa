@@ -1,1 +1,38 @@
+/* Styles for the home hub only. Colours come from the theme variables. */
+.hub [hidden] { display: none !important; }
 
+.hub-header {
+  display: flex; align-items: center; gap: 1.5rem;
+  padding: 1rem clamp(1rem, 4vw, 3.5rem);
+  border-bottom: 2px solid var(--panel-border);
+}
+.hub-header strong { flex: 1; font-size: 1.25rem; }
+.hub-header a { color: var(--text-dim); text-decoration: none; }
+
+.hub-main {
+  display: grid; grid-template-columns: 1.25fr 1fr; gap: 3rem;
+  max-width: var(--page-max); margin: 0 auto;
+  padding: 2rem clamp(1rem, 4vw, 3.5rem);
+}
+
+#pinned:empty::after {
+  content: "Nothing pinned yet. Open a list and choose Pin to home.";
+  color: var(--text-dim);
+}
+.hub .home-link { border-radius: 0; }
+
+.hub-menu { border: 2px solid var(--panel-border); background: var(--panel); align-self: start; }
+.hub-menu .home-link { border: 0; border-bottom: 1px solid var(--panel-border); padding: 1.4rem; }
+.hub-menu .home-link strong { font-size: 1.3rem; }
+.hub-menu a.home-link:hover { box-shadow: inset 4px 0 0 var(--accent); }
+.hub-menu .hub-timer { background: var(--accent); color: var(--bg); }
+.hub-menu .hub-timer strong { font-size: 1.9rem; }
+.hub-menu .hub-timer span { color: var(--bg); }
+.hub-menu .hub-small { padding: 0.8rem 1.4rem; }
+.hub-menu .hub-small strong { font-size: 0.95rem; }
+
+/* Phones: one column, menu first */
+@media (max-width: 760px) {
+  .hub-main { grid-template-columns: 1fr; }
+  .hub-menu { order: -1; }
+}
