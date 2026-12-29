@@ -1,7 +1,7 @@
 // Practice timer. Solves are saved in this browser only (localStorage).
 // Scrambles are random moves, NOT the official random-state scrambles used at competitions.
 const KEY = 'fa-timer-v1';
-const EVENTS = { '333': '3x3', '222': '2x2', '444': '4x4', '555': '5x5', '666': '6x6', '777': '7x7', '333oh': '3x3 one-handed', pyram: 'Pyraminx', skewb: 'Skewb', minx: 'Megaminx' };
+const EVENTS = { '333': '3x3', '222': '2x2', '444': '4x4', '555': '5x5', '666': '6x6', '777': '7x7', '333oh': '3x3 one-handed', pyram: 'Pyraminx', skewb: 'Skewb', minx: 'Megaminx', fto: 'FTO' };
 const HOLD_MS = 300;
 
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
@@ -38,6 +38,10 @@ export function scramble(event) {
       return `${line.join(' ')} ${pick(['U', "U'"])}`;
     }).join('\n');
   }
+  if (event === 'fto') {
+    const axis = { U: 0, D: 0, F: 1, B: 1, R: 2, BL: 2, L: 3, BR: 3 };
+    return moves(Object.keys(axis), (f) => axis[f], 30, ['', "'"]).join(' ');
+  }
   const corners = event === 'skewb' ? ['R', 'L', 'U', 'B'] : ['U', 'L', 'R', 'B'];
   const main = moves(corners, (f) => f, event === 'skewb' ? 9 : 9, ['', "'"]);
   if (event === 'pyram') for (const tip of ['l', 'r', 'b', 'u']) {
@@ -66,6 +70,19 @@ export function average(solves, n) {
   return v.includes(Infinity) ? Infinity : Math.round(v.reduce((a, b) => a + b, 0) / v.length);
 }
 
+// "12.34", "1:02.34" or digits only ("1234" is 12.34). Returns milliseconds, or null.
+export function parseTime(text) {
+  let s = text.trim();
+  if (/^\d+$/.test(s)) {
+    const d = s.padStart(3, '0');
+    const min = d.slice(0, -4);
+    s = `${min ? `${min}:` : ''}${d.slice(-4, -2)}.${d.slice(-2)}`;
+  }
+  const m = s.match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/);
+  const ms = m ? Math.round(((Number(m[1]) || 0) * 60 + Number(m[2])) * 1000) : 0;
+  return ms > 0 ? ms : null;
+}
+
 function start() {
   const $ = (id) => document.getElementById(id);
   let data = {};
@@ -73,13 +90,22 @@ function start() {
   try { data = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { canSave = false; }
 
   let event = EVENTS[data.event] ? data.event : '333';
-  let current = '';
-  let phase = 'idle'; // idle, holding, ready, running, stopped
+  let scrambles = [];
+  let at = 0;
+  let picked = null; // the solve being edited; null means the latest
+  let inspectFrom = 0;
+  let inspectTick = 0;
+  let penaltyNow = '';
+  let phase = 'idle'; // idle, arming, inspecting, holding, ready, running, stopped
   let began = 0;
   let hold = 0;
   let frame = 0;
 
-  const solves = () => ((data.solves ||= {})[event] ||= []);
+  const session = () => (data.current ||= {})[event] || 1;
+  const sessions = () => (data.count ||= {})[event] || 1;
+  const solves = () => ((data.solves ||= {})[session() === 1 ? event : `${event}|${session()}`] ||= []);
+  const shown = (x) => format(value(x)) + (x.p === '+2' ? '+' : '');
+  const selected = () => (solves().includes(picked) ? picked : solves().at(-1));
   const save = () => {
     if (!canSave) return;
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { canSave = false; }
@@ -89,29 +115,67 @@ function start() {
   function draw() {
     const list = solves();
     const last = list.at(-1);
-    $('time').textContent = last ? format(value(last)) + (last.p === '+2' ? '+' : '') : '0.00';
+    $('time').textContent = last ? shown(last) : '0.00';
+    const sel = selected();
     const best = list.length ? format(Math.min(...list.map(value))) : '-';
     $('stats').textContent = `Solves ${list.length} | Best ${best} | mo3 ${format(average(list, 3))} | ao5 ${format(average(list, 5))} | ao12 ${format(average(list, 12))}`;
     $('history').replaceChildren(...list.map((x, i) => {
       const li = document.createElement('li');
       li.value = i + 1;
-      li.textContent = format(value(x)) + (x.p === '+2' ? '+' : '');
-      li.title = x.s;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = shown(x) + (x.c ? ` (${x.c})` : '');
+      b.title = x.s;
+      b.setAttribute('aria-pressed', x === sel);
+      b.addEventListener('click', () => { picked = x; b.blur(); draw(); });
+      li.append(b);
       return li;
     }).reverse());
-    for (const id of ['plus2', 'dnf', 'undo']) $(id).disabled = !last;
+    $('selected').textContent = sel ? `Solve ${list.indexOf(sel) + 1}: ${shown(sel)}. ${sel.s}` : '';
+    $('comment').value = sel?.c || '';
+    $('comment').disabled = !sel;
+    $('session').replaceChildren(...Array.from({ length: sessions() }, (_, i) => new Option(`Session ${i + 1}`, i + 1)));
+    $('session').value = session();
+    for (const id of ['plus2', 'dnf', 'undo']) $(id).disabled = !sel;
   }
 
-  const next = () => { current = scramble(event); $('scramble').textContent = current; };
   const colour = (c) => { $('time').style.color = c; };
+  const showScramble = () => {
+    $('scramble').textContent = scrambles[at];
+    $('prev').disabled = at === 0;
+  };
+  const next = () => {
+    if (at >= scrambles.length - 1) scrambles.push(scramble(event));
+    at = scrambles.length === 1 ? 0 : at + 1;
+    showScramble();
+  };
+  const add = (t, p) => {
+    solves().push({ t, p, s: scrambles[at], d: new Date().toISOString() });
+    picked = null;
+    save(); draw(); next();
+  };
+
+  // WCA inspection: over 15 seconds is +2, over 17 is DNF.
+  function inspectStep() {
+    const s = (performance.now() - inspectFrom) / 1000;
+    penaltyNow = s > 17 ? 'DNF' : s > 15 ? '+2' : '';
+    if (phase !== 'ready') $('time').textContent = penaltyNow || String(Math.ceil(15 - s));
+    inspectTick = requestAnimationFrame(inspectStep);
+  }
+  function stopInspection() {
+    cancelAnimationFrame(inspectTick);
+    inspectFrom = 0;
+  }
 
   function press() {
     if (phase === 'running') {
       cancelAnimationFrame(frame);
-      solves().push({ t: Math.round(performance.now() - began), p: '', s: current, d: new Date().toISOString() });
       phase = 'stopped';
-      save(); draw(); next();
-    } else if (phase === 'idle') {
+      add(Math.round(performance.now() - began), penaltyNow);
+      penaltyNow = '';
+    } else if (phase === 'idle' && data.inspect) {
+      phase = 'arming';
+    } else if (phase === 'idle' || phase === 'inspecting') {
       phase = 'holding';
       colour('#e5484d');
       hold = setTimeout(() => { phase = 'ready'; colour('#3ba55c'); $('time').textContent = '0.00'; }, HOLD_MS);
@@ -121,7 +185,12 @@ function start() {
   function release() {
     clearTimeout(hold);
     colour('');
-    if (phase === 'ready') {
+    if (phase === 'arming') {
+      phase = 'inspecting';
+      inspectFrom = performance.now();
+      inspectStep();
+    } else if (phase === 'ready') {
+      stopInspection();
       phase = 'running';
       began = performance.now();
       const tick = () => {
@@ -130,18 +199,19 @@ function start() {
       };
       tick();
     } else if (phase !== 'running') {
-      phase = 'idle';
+      phase = inspectFrom ? 'inspecting' : 'idle';
     }
   }
 
   // Space starts; any key stops.
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'Space' && phase !== 'running') return;
+    if (e.code === 'Escape' && inspectFrom) { stopInspection(); clearTimeout(hold); phase = 'idle'; colour(''); draw(); return; }
+    if (phase !== 'running' && (e.code !== 'Space' || e.target.closest?.('input, select, button'))) return;
     e.preventDefault();
     if (!e.repeat) press();
   });
   document.addEventListener('keyup', (e) => {
-    if (phase === 'idle') return;
+    if (phase === 'idle' || phase === 'inspecting') return;
     e.preventDefault();
     if (e.code === 'Space' || phase === 'stopped') release();
   });
@@ -150,16 +220,48 @@ function start() {
 
   const idle = () => phase === 'idle';
   const penalty = (p) => () => {
-    const last = solves().at(-1);
-    if (!idle() || !last) return;
-    last.p = last.p === p ? '' : p;
+    const sel = selected();
+    if (!idle() || !sel) return;
+    sel.p = sel.p === p ? '' : p;
     save(); draw();
   };
   $('plus2').addEventListener('click', penalty('+2'));
   $('dnf').addEventListener('click', penalty('DNF'));
   $('undo').addEventListener('click', () => {
-    if (!idle() || !confirm('Delete the last solve?')) return;
-    solves().pop();
+    const sel = selected();
+    if (!idle() || !sel || !confirm(`Delete ${shown(sel)}?`)) return;
+    solves().splice(solves().indexOf(sel), 1);
+    save(); draw();
+  });
+  $('comment').addEventListener('change', () => {
+    const sel = selected();
+    if (!sel) return;
+    sel.c = $('comment').value.trim();
+    save(); draw();
+  });
+  $('typed').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const t = parseTime($('typed-time').value);
+    if (!idle() || t === null) { $('warning').textContent = 'Type a time like 12.34 or 1:02.34.'; return; }
+    $('warning').textContent = '';
+    $('typed-time').value = '';
+    add(t, '');
+  });
+  $('prev').addEventListener('click', () => { if (idle() && at > 0) { at--; showScramble(); } });
+  $('next').addEventListener('click', () => { if (idle()) next(); });
+  $('inspect').checked = !!data.inspect;
+  $('inspect').addEventListener('change', () => { data.inspect = $('inspect').checked; $('inspect').blur(); save(); });
+  $('session').addEventListener('change', () => {
+    if (idle()) (data.current ||= {})[event] = Number($('session').value);
+    picked = null;
+    $('session').blur();
+    save(); draw();
+  });
+  $('new-session').addEventListener('click', () => {
+    if (!idle()) return;
+    (data.current ||= {})[event] = (data.count ||= {})[event] = sessions() + 1;
+    picked = null;
+    $('new-session').blur();
     save(); draw();
   });
 
@@ -169,6 +271,7 @@ function start() {
   select.addEventListener('change', () => {
     event = data.event = select.value;
     select.blur(); // so space goes to the timer, not the menu
+    scrambles = []; at = 0; picked = null;
     save(); next(); draw();
   });
 
