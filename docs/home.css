@@ -49,3 +49,6 @@
 #pad { padding: 4rem 0; touch-action: none; user-select: none; }
 #time { font: 700 clamp(4rem, 18vw, 10rem) ui-monospace, monospace; }
 #time.ready { color: var(--accent); }
+
+.comp-icons { display: flex; flex-wrap: wrap; gap: 0.75rem; font-size: 1.6rem; margin-bottom: 1rem; }
+.comp-icons svg { width: 1.6rem; height: 1.6rem; fill: currentColor; }
