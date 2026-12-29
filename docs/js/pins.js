@@ -30,13 +30,22 @@ export function togglePin(href, title) {
 const box = document.getElementById('pinned');
 if (box) {
   for (const pin of read()) {
+    const row = document.createElement('div');
+    row.className = 'pin-row';
     const link = document.createElement('a');
-    link.className = 'home-link';
     link.href = pin.href;
-    const name = document.createElement('strong');
-    name.textContent = `📌 ${pin.title}`;
-    link.append(name);
-    box.append(link);
+    link.textContent = pin.title;
+    const star = document.createElement('button');
+    star.type = 'button';
+    star.textContent = '\u2605';
+    star.title = 'Unpin';
+    star.setAttribute('aria-label', `Unpin ${pin.title}`);
+    star.addEventListener('click', () => {
+      togglePin(pin.href, pin.title);
+      row.remove();
+    });
+    row.append(star, link);
+    box.append(row);
   }
 }
 
