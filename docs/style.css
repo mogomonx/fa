@@ -1616,3 +1616,18 @@ tbody tr:hover td { background: var(--panel); }
   border-radius: 2px;
 }
 .stat-list .stat-row.subtab-btn:hover { border-color: var(--accent); }
+
+/* Misc: statistics grouped under headings (group page and World page) */
+.stat-list { display: flex; flex-direction: column; gap: 1.75rem; overflow: visible; }
+.stat-group h3 {
+  margin: 0 0 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--panel-border);
+  font-size: 1.05rem;
+  color: var(--accent);
+}
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.75rem; }
+/* Country pages hide every statistic in these groups (see the body.country-mode block above).
+   If you bring one back, delete its group's line here too. */
+body.country-mode .stat-group[data-group="results"],
+body.country-mode .stat-group[data-group="comps"] { display: none; }
