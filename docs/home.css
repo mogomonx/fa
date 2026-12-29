@@ -36,3 +36,16 @@
   .hub-main { grid-template-columns: 1fr; }
   .hub-menu { order: -1; }
 }
+
+/* Next competition panel */
+#next-comp { margin-bottom: 2.5rem; }
+#next-comp h3 { font-size: 2rem; margin: 0.3rem 0; }
+#next-comp .days { font-size: 4rem; font-weight: 700; color: var(--accent); margin: 1rem 0; }
+#next-comp .row { display: flex; justify-content: space-between; padding: 0.7rem 0; border-bottom: 1px solid var(--panel-border); }
+
+/* Timer page */
+.timer-main { text-align: center; padding: 2rem 1rem; }
+#scramble { font-size: 1.4rem; }
+#pad { padding: 4rem 0; touch-action: none; user-select: none; }
+#time { font: 700 clamp(4rem, 18vw, 10rem) ui-monospace, monospace; }
+#time.ready { color: var(--accent); }
