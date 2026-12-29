@@ -1562,3 +1562,206 @@ body.country-mode .stat-row[data-subtab="attendance"] { display: none; }
 
 /* PR What-If: the reminder that the page is showing made-up results */
 .whatif-bar { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 50; display: flex; gap: 0.75em; align-items: center; justify-content: space-between; width: max-content; max-width: calc(100% - 24px); padding: 0.5em 0.9em; border: 2px solid #e5484d; border-radius: 8px; background: Canvas; color: CanvasText; box-shadow: 0 4px 14px rgb(0 0 0 / 0.25); }
+
+/* =====================================================================
+   UI overhaul (batch 1): square edges, clearer headings, calmer controls.
+   Delete this block to undo it.
+   ===================================================================== */
+.home-link, .menu-item, .csv-btn, .header-btn, select, input,
+.toggle, .scroll-table, .table-wrap, .wca-login-btn { border-radius: 2px; }
+
+.site-header { border-bottom: 2px solid var(--panel-border); }
+.site-header h1 { letter-spacing: -0.02em; }
+
+/* Side menu: a bar marks where you are */
+.menu-item { border-left: 3px solid transparent; }
+.menu-item.active {
+  background: var(--bg);
+  border-left-color: var(--accent);
+  font-weight: 700;
+}
+
+/* Pickers: underlined tabs */
+.subtab-btn:not(.stat-row) {
+  background: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+}
+.subtab-btn.active:not(.stat-row) {
+  background: none;
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.toggle-btn.active { background: var(--accent); color: var(--bg); font-weight: 700; }
+
+/* Tables: more breathing room, scorecard-like headings */
+th, td { padding-top: 0.7rem; padding-bottom: 0.7rem; }
+th { font-size: 0.8rem; color: var(--text-dim); }
+tbody tr:hover td { background: var(--panel); }
+
+/* Misc: the long list becomes a grid of tiles */
+.stat-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.75rem;
+  background: none;
+  border: 0;
+}
+#tab-misc.stat-open .stat-list { display: none; }
+.stat-list .stat-row.subtab-btn,
+.stat-list .stat-row:last-child {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 2px;
+}
+.stat-list .stat-row.subtab-btn:hover { border-color: var(--accent); }
+
+/* Misc: statistics grouped under headings (group page and World page) */
+.stat-list { display: flex; flex-direction: column; gap: 1.75rem; overflow: visible; }
+.stat-group h3 {
+  margin: 0 0 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--panel-border);
+  font-size: 1.05rem;
+  color: var(--accent);
+}
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.75rem; }
+/* Country pages hide every statistic in these groups (see the body.country-mode block above).
+   If you bring one back, delete its group's line here too. */
+body.country-mode .stat-group[data-group="results"],
+body.country-mode .stat-group[data-group="comps"] { display: none; }
+
+/* =====================================================================
+   UI overhaul (batch 2): Lists, Settings and All states pages.
+   Each rule is limited to its own page with :has(). Delete to undo.
+   ===================================================================== */
+.container:has(> #lists-browser, > #settings-back, > #state-map) { max-width: 960px; padding-top: 2rem; }
+.container:has(> #lists-browser, > #settings-back, > #state-map) h2 { font-size: 1.5rem; letter-spacing: -0.02em; }
+.container:has(> #settings-back, > #state-map) .board-note { max-width: 65ch; font-size: 0.9rem; line-height: 1.55; }
+
+/* Lists: one row per list, inside a single framed block */
+#lists-browser .home-links {
+  grid-template-columns: 1fr;
+  gap: 0;
+  border: 2px solid var(--panel-border);
+  background: var(--panel);
+}
+#lists-browser .home-links:empty { display: none; }
+#lists-browser .home-links > * { border: 0; border-bottom: 1px solid var(--panel-border); border-radius: 0; }
+#lists-browser .home-links > :last-child { border-bottom: 0; }
+#lists-browser .home-links > :hover { box-shadow: inset 4px 0 0 var(--accent); }
+
+/* Settings: each section starts with a rule */
+.container:has(> #settings-back) > h2 {
+  border-top: 2px solid var(--panel-border);
+  padding-top: 1.5rem;
+}
+.container:has(> #settings-back) :is(input.date-input, select) { padding: 0.55rem 0.75rem; }
+#settings-grid label {
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  padding: 0.6rem 0.8rem;
+}
+
+/* All states: map in a frame, region buttons in an even grid */
+#state-map { max-width: none; border: 2px solid var(--panel-border); background: var(--panel); padding: 1rem; }
+#state-map svg { max-width: 720px; margin: 0 auto; }
+.container:has(> #state-map) .state-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 0.6rem;
+}
+.container:has(> #state-map) .state-btn { text-align: center; padding: 0.8rem; }
+
+/* =====================================================================
+   UI overhaul (batch 3): group page. Delete to undo.
+   ===================================================================== */
+#tab-home { --rule: 2px solid var(--panel-border); }
+
+/* Search is the first thing you use, so give it the width */
+#profile-search { flex: 1; min-width: 12rem; padding: 0.8rem 1rem; font-size: 1.05rem; border: var(--rule); }
+#profile-search:focus { border-color: var(--accent); }
+
+/* Home: the section cards become a directory, like the site home menu */
+#home-links { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 0 2rem; border-top: var(--rule); }
+#home-links .home-link {
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--panel-border);
+  border-radius: 0;
+  padding: 1rem 0.9rem;
+}
+#home-links .home-link strong { font-size: 1.2rem; }
+#home-links .home-link:hover { background: var(--panel); box-shadow: inset 4px 0 0 var(--accent); }
+
+/* Home: members and recent activity sit under a rule, without a box */
+#tab-home .board { background: none; border: 0; border-top: var(--rule); border-radius: 0; padding: 1.25rem 0 0; }
+.board h2 { font-size: 1.4rem; letter-spacing: -0.02em; }
+
+/* Event pickers: the chosen event gets a bar underneath */
+.event-btn { border-radius: 2px; }
+.event-btn.active { box-shadow: inset 0 -3px 0 var(--accent); }
+
+/* Profiles: the headline numbers share one strip */
+.profile-stats { gap: 1px; background: var(--panel-border); border: 2px solid var(--panel-border); }
+.profile-stats .profile-stat { border: 0; border-radius: 0; background: var(--panel); }
+
+/* Tables: a stronger line under the column headings */
+.scroll-table thead tr:last-child th { border-bottom: 2px solid var(--accent-dim); }
+
+/* Visible focus for keyboard users */
+:is(a, button, select, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* =====================================================================
+   UI overhaul (batch 4): World page. Delete to undo.
+   "main" is in the selectors so these beat the styles inside world.html.
+   The map's size, colours and zoom are left as they were.
+   ===================================================================== */
+main .world-head { font-size: clamp(1.8rem, 5vw, 2.8rem); letter-spacing: -0.03em; margin-bottom: 0.25rem; }
+
+main #world-search {
+  max-width: 640px;
+  padding: 0.8rem 1rem;
+  font-size: 1.05rem;
+  border: 2px solid var(--panel-border);
+  border-radius: 2px;
+}
+main #world-search:focus { border-color: var(--accent); }
+
+main .world-map { border: 2px solid var(--panel-border); border-radius: 2px; }
+main .map-go { border-radius: 2px; }
+
+/* Region, view and type controls share one ruled bar */
+main #world-tables > .world-bar:not(#world-vs) {
+  border-block: 2px solid var(--panel-border);
+  padding: 0.75rem 0;
+}
+main #world-region { padding: 0.55rem 0.75rem; font-weight: 700; }
+main .world-bar .toggle { flex-wrap: wrap; max-width: 100%; }
+main #world-stat-title { font-size: 1.5rem; letter-spacing: -0.02em; margin: 0 0 0.25rem; }
+main #world-profile .board { border-radius: 2px; }
+
+/* =====================================================================
+   UI overhaul (batch 5): Admin page. Delete to undo.
+   ===================================================================== */
+#admin-body { display: grid; gap: 1.25rem; align-items: start; }
+#admin-body .admin-section { margin: 0; min-width: 0; border: 2px solid var(--panel-border); padding: 0 1rem; overflow-x: auto; }
+#admin-body .admin-section[open] { padding-bottom: 1rem; }
+#admin-body .admin-section > summary {
+  margin: 0 -1rem;
+  padding: 0.9rem 1rem;
+  background: var(--panel);
+  font-size: 1.1rem;
+}
+#admin-body .admin-section[open] > summary { border-bottom: 1px solid var(--panel-border); margin-bottom: 1rem; }
+
+/* Finding a person is the main job, so give it a big search row */
+#admin-person-input { flex: 1; min-width: 0; max-width: 24rem; padding: 0.75rem 1rem; font-size: 1.1rem; text-transform: uppercase; }
+#admin-person-find { padding: 0.75rem 1.5rem; }
+
+/* Wide screens: the two tools side by side, the long tables underneath */
+@media (min-width: 1000px) {
+  #admin-body { grid-template-columns: 1fr 1fr; }
+  #admin-body .admin-section:nth-of-type(n+3) { grid-column: 1 / -1; }
+}
