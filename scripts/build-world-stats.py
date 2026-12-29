@@ -23,7 +23,7 @@ base = runpy.run_path(os.path.join(HERE, "build-world-rankings.py"))
 src, PAGES_DIR = base["src"], base["PAGES_DIR"]
 OUT = os.path.join(PAGES_DIR, "stats")
 MIN_CONSISTENCY = 20  # valid results needed; a handful says little across a whole region
-TOP = 200
+TOP = 1000
 
 
 def thresholds():
