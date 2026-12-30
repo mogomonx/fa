@@ -4,6 +4,7 @@
 import { setupExtras } from './timer-stats.js';
 import { orient, clock, sq1 } from './timer-events.js';
 import { cubeSvg } from './timer-draw.js';
+import { setupLayout } from './timer-layout.js';
 
 const KEY = 'fa-timer-v1';
 const EVENTS = { '333': '3x3', '222': '2x2', '444': '4x4', '555': '5x5', '666': '6x6', '777': '7x7', '333oh': '3x3 one-handed', pyram: 'Pyraminx', skewb: 'Skewb', minx: 'Megaminx', fto: 'FTO', sq1: 'Square-1', clock: 'Clock', '333bf': '3x3 blindfolded', '444bf': '4x4 blindfolded', '555bf': '5x5 blindfolded', '333fm': 'Fewest moves', '333mbf': 'Multi-blind' };
@@ -119,6 +120,8 @@ function start() {
   let inspectFrom = 0;
   let inspectTick = 0;
   let penaltyNow = '';
+  let splits = []; // ms from the start to the end of each finished phase
+  let warned = 0; // the last inspection warning given, 8 or 12
   let phase = 'idle'; // idle, arming, inspecting, holding, ready, running, stopped
   let began = 0;
   let hold = 0;
@@ -157,7 +160,8 @@ function start() {
       li.append(b);
       return li;
     }).reverse());
-    $('selected').textContent = sel ? `Solve ${list.indexOf(sel) + 1}: ${shown(sel)}. ${sel.s}` : '';
+    const phases = sel?.ph?.map((ms, i) => format(Math.floor((ms - (sel.ph[i - 1] || 0)) / 10)));
+    $('selected').textContent = sel ? `Solve ${list.indexOf(sel) + 1}: ${shown(sel)}. ${phases ? `Phases: ${phases.join(' + ')}. ` : ''}${sel.s}` : '';
     $('comment').value = sel?.c || '';
     $('comment').disabled = !sel;
     $('session').replaceChildren(...Array.from({ length: sessions() }, (_, i) => new Option(data.names?.[i ? `${event}|${i + 1}` : event] || `Session ${i + 1}`, i + 1)));
@@ -211,8 +215,8 @@ function start() {
     if (at === i) showScramble();
     spare = { key, job: make(ev, cubes) };
   };
-  const add = (t, p) => {
-    solves().push({ t, p, s: scrambles[at], d: new Date().toISOString() });
+  const add = (t, p, ph) => {
+    solves().push({ t, p, s: scrambles[at], d: new Date().toISOString(), ...(ph && { ph }) });
     picked = null;
     save(); draw(); next();
   };
@@ -221,20 +225,38 @@ function start() {
   function inspectStep() {
     const s = (performance.now() - inspectFrom) / 1000;
     penaltyNow = s > 17 ? 'DNF' : s > 15 ? '+2' : '';
+    const due = s >= 12 ? 12 : s >= 8 ? 8 : 0;
+    if (due > warned) {
+      warned = due;
+      $('call').textContent = `${due} seconds`;
+      $('call').style.color = due === 12 ? '#e5484d' : 'var(--gold)';
+      if (data.voice && window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(`${due} seconds`));
+    }
     if (phase !== 'ready') $('time').textContent = penaltyNow || String(Math.ceil(15 - s));
     inspectTick = requestAnimationFrame(inspectStep);
   }
   function stopInspection() {
     cancelAnimationFrame(inspectTick);
     inspectFrom = 0;
+    warned = 0;
+    $('call').textContent = '';
   }
 
   function press() {
     if (fmc || (phase === 'idle' && !scrambles[at])) return;
     if (phase === 'running') {
+      const elapsed = Math.round(performance.now() - began);
+      const phases = data.phases || 1;
+      if (splits.length < phases - 1) {
+        splits.push(elapsed);
+        $('call').style.color = '';
+        $('call').textContent = `Phase ${splits.length + 1} of ${phases}`;
+        return;
+      }
       cancelAnimationFrame(frame);
       phase = 'stopped';
-      add(Math.round(performance.now() - began), penaltyNow);
+      $('call').textContent = '';
+      add(elapsed, penaltyNow, phases > 1 ? [...splits, elapsed] : null);
       penaltyNow = '';
     } else if (phase === 'idle' && data.inspect && !event.endsWith('bf')) {
       phase = 'arming';
@@ -256,6 +278,8 @@ function start() {
       stopInspection();
       phase = 'running';
       began = performance.now();
+      splits = [];
+      if (data.phases > 1) $('call').textContent = `Phase 1 of ${data.phases}`;
       const tick = () => {
         $('time').textContent = format(Math.floor((performance.now() - began) / 10));
         frame = requestAnimationFrame(tick);
@@ -313,6 +337,21 @@ function start() {
   });
   $('prev').addEventListener('click', () => { if (idle() && at > 0) { at--; showScramble(); } });
   $('next').addEventListener('click', () => { if (idle()) next(); });
+  // Shortcuts work only while the timer is idle and nothing is being typed.
+  const KEYS = { 2: 'plus2', d: 'dnf', D: 'dnf', Delete: 'undo', Backspace: 'undo', ArrowRight: 'next', ArrowLeft: 'prev' };
+  document.addEventListener('keydown', (e) => {
+    const button = KEYS[e.key];
+    if (!button || !idle() || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, select')) return;
+    e.preventDefault();
+    if (!$(button).hidden) $(button).click();
+  });
+  $('phases').append(...Array.from({ length: 10 }, (_, i) => new Option(i ? `${i + 1} phases` : 'No splits', i + 1)));
+  $('phases').value = data.phases || 1;
+  $('phases').addEventListener('change', () => { data.phases = Number($('phases').value); $('phases').blur(); save(); });
+  $('voice').checked = !!data.voice;
+  $('voice').addEventListener('change', () => { data.voice = $('voice').checked; $('voice').blur(); save(); });
+  setupLayout();
+
   $('cubes').addEventListener('change', () => { scrambles = []; at = 0; next(); });
   $('inspect').checked = !!data.inspect;
   $('inspect').addEventListener('change', () => { data.inspect = $('inspect').checked; $('inspect').blur(); save(); });
