@@ -12,18 +12,17 @@
 <link rel="stylesheet" href="timer.css">
 </head>
 <body class="hub">
-  <header class="hub-header">
-    <strong class="brand"><img src="img/logo.svg" alt="">Timer</strong>
-    <a href="settings.html">Themes</a>
-    <a href="home.html">Home</a>
-  </header>
   <main class="timer-main">
-    <div class="timer-row toolbar">
-      <select id="event" aria-label="Event"></select>
-      <select id="session" aria-label="Session"></select>
-      <button type="button" id="new-session" class="csv-btn">New session</button>
-      <button type="button" id="rename" class="csv-btn">Rename</button>
-      <button type="button" id="delete-session" class="csv-btn">Delete session</button>
+  <div class="screen">
+    <nav class="tile top-nav">
+      <button type="button" id="settings-button" class="csv-btn" aria-expanded="false" aria-controls="settings-panel">⚙︎ Settings</button>
+      <a class="csv-btn" href="#more">Stats</a>
+    </nav>
+    <header class="tile top-bar">
+      <a class="brand" href="home.html"><img src="img/logo.svg" alt="">Tile</a>
+    </header>
+    <div id="settings-panel" class="tile" hidden>
+      <div class="timer-row">
       <label><input type="checkbox" id="inspect"> Inspection</label>
       <label><input type="checkbox" id="voice"> Speak 8 and 12 second warnings</label>
       <select id="phases" aria-label="Multi-phase splits"></select>
@@ -33,44 +32,45 @@
       <label>Time size <input type="range" id="time-size" min="0.5" max="1.4" step="0.1"></label>
       <button type="button" id="edit-layout" class="csv-btn">Edit layout</button>
       <button type="button" id="reset-layout" class="csv-btn">Reset layout</button>
+      <button type="button" id="new-session" class="csv-btn">New session</button> <button type="button" id="rename" class="csv-btn">Rename</button> <button type="button" id="delete-session" class="csv-btn">Delete session</button>
+      <a href="settings.html">Themes</a>
+      </div>
+      <details><summary>Keyboard shortcuts</summary><p>Space: start. Any key: stop or split. Escape: cancel inspection. 2: +2. D: DNF. Delete or Backspace: delete the solve. Left and right arrows: previous and next scramble.</p></details>
     </div>
-    <details><summary>Keyboard shortcuts</summary><p>Space: start. Any key: stop or split. Escape: cancel inspection. 2: +2. D: DNF. Delete or Backspace: delete the solve. Left and right arrows: previous and next scramble.</p></details>
-    <section data-panel="Scramble">
-    <h2>Scramble</h2>
-    <label id="cubes-label" hidden>Cubes <input type="number" id="cubes" class="number-input" min="2" max="60" value="2"></label>
-    <p id="scramble" style="white-space:pre-line"></p>
-    <div id="drawing"></div>
-    <div class="timer-row">
+    <div class="tile drawing-tile"><div id="drawing"></div></div>
+    <aside class="tile session-tile">
+      <select id="session" aria-label="Session"></select>
+      <p id="stats"></p>
+      <table class="timer-table"><thead><tr><th></th><th>Current</th><th>Best</th></tr></thead><tbody id="averages"></tbody></table>
+      <label>Target time <input id="target" inputmode="decimal" size="7"></label>
+      <ol id="history" reversed></ol>
+    </aside>
+    <section class="tile timer-tile">
+      <select id="event" aria-label="Event"></select>
+      <label id="cubes-label" hidden>Cubes <input type="number" id="cubes" class="number-input" min="2" max="60" value="2"></label>
+      <p id="scramble" style="white-space:pre-line"></p>
+      <div class="timer-row">
       <button type="button" id="prev" class="csv-btn">Previous scramble</button>
       <button type="button" id="next" class="csv-btn">Next scramble</button>
     </div>
-    </section>
-    <section data-panel="Timer">
-    <h2>Timer</h2>
-    <div id="pad"><div id="time">0.00</div><p id="call" role="status"></p><p>Hold space (or press here), then let go to start</p></div>
-    <form id="typed" class="timer-row">
-      <input id="typed-time" inputmode="decimal" placeholder="Type a time, e.g. 1234" aria-label="Type a time">
-      <button class="csv-btn">Add time</button>
-    </form>
-    </section>
-    <section data-panel="Solves">
-    <h2>Solves</h2>
-    <p id="stats"></p>
-    <label>Target time <input id="target" inputmode="decimal" size="7"></label>
-    <p id="warning" role="status"></p>
-    <p id="selected"></p>
-    <div class="timer-row">
+      <p id="warning" role="status"></p>
+      <div class="clock">
+      <div id="pad"><div id="time">0.00</div><p id="call" role="status"></p><p>Hold space (or press here), then let go to start</p></div>
+      <p id="selected"></p>
+      <div class="timer-row">
       <button type="button" id="plus2" class="csv-btn">+2</button>
       <button type="button" id="dnf" class="csv-btn">DNF</button>
       <button type="button" id="undo" class="csv-btn">Delete solve</button>
       <input id="comment" placeholder="Comment on this solve" aria-label="Comment">
     </div>
-    <ol id="history" reversed></ol>
+      <form id="typed" class="timer-row">
+      <input id="typed-time" inputmode="decimal" placeholder="Type a time, e.g. 1234" aria-label="Type a time">
+      <button class="csv-btn">Add time</button>
+    </form>
+      </div>
     </section>
-    <section data-panel="Averages">
-    <h2>Averages</h2>
-    <table class="timer-table"><thead><tr><th></th><th>Current</th><th>Best</th></tr></thead><tbody id="averages"></tbody></table>
-    </section>
+  </div>
+  <div id="more" class="timer-row"></div>
     <section data-panel="Graph">
     <h2>Graph</h2>
     <svg id="graph" viewBox="0 0 600 200" role="img" aria-label="Graph of recent times"></svg>
