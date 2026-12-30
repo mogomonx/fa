@@ -82,6 +82,22 @@ export function setupLayout() {
     $('settings-button').blur();
   });
 
+  // Stats is its own view, so the timer screen never needs scrolling.
+  const stats = (on) => {
+    document.body.classList.toggle('stats-view', on);
+    $('stats-button').textContent = on ? 'Back to timer' : 'Stats';
+    $('stats-button').setAttribute('aria-pressed', on);
+    $('stats-button').blur();
+  };
+  $('stats-button').addEventListener('click', () => stats(!document.body.classList.contains('stats-view')));
+  $('edit-layout').addEventListener('click', () => stats(true));
+  // Timer keys do nothing while the timer is out of sight.
+  window.addEventListener('keydown', (e) => {
+    if (!document.body.classList.contains('stats-view') || e.target.closest?.('input, select, button')) return;
+    e.stopPropagation();
+    if (e.code === 'Escape') stats(false);
+  }, true);
+
   const style = document.documentElement.style;
   const look = () => {
     style.setProperty('--time-font', FONTS[saved.font] || FONTS.Monospace);
