@@ -75,6 +75,13 @@ export function setupLayout() {
     location.reload();
   });
 
+  $('settings-button').addEventListener('click', () => {
+    const open = $('settings-panel').hidden;
+    $('settings-panel').hidden = !open;
+    $('settings-button').setAttribute('aria-expanded', open);
+    $('settings-button').blur();
+  });
+
   const style = document.documentElement.style;
   const look = () => {
     style.setProperty('--time-font', FONTS[saved.font] || FONTS.Monospace);
