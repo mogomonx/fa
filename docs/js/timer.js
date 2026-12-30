@@ -1,5 +1,6 @@
 // Practice timer. Solves are saved in this browser only (localStorage).
-// Scrambles are random moves, NOT the official random-state scrambles used at competitions.
+// Scrambles come from cubing.js (random-state where the WCA uses it). If it cannot load,
+// the random-move scrambles below are used instead and the page says so.
 import { setupExtras } from './timer-stats.js';
 import { orient, clock, sq1 } from './timer-events.js';
 import { cubeSvg } from './timer-draw.js';
@@ -167,18 +168,48 @@ function start() {
 
   const colour = (c) => { $('time').style.color = c; };
   const showScramble = () => {
-    $('scramble').textContent = scrambles[at];
+    $('scramble').textContent = scrambles[at] || 'Making a scramble…';
     // Multi-blind lists several cubes, so there is no single drawing.
-    $('drawing').innerHTML = SIZE[event] && event !== '333mbf' ? cubeSvg(SIZE[event], scrambles[at]) : '';
+    $('drawing').innerHTML = SIZE[event] && event !== '333mbf' ? cubeSvg(SIZE[event], scrambles[at] || '') : '';
     $('prev').disabled = at === 0;
   };
   const render = setupExtras({ data, event: () => event, session, known: Object.keys(EVENTS), save: () => save(), draw, idle: () => phase === 'idle' });
-  const next = () => {
-    if (at >= scrambles.length - 1) scrambles.push(event === '333mbf'
-      ? Array.from({ length: Math.min(60, Math.max(2, Number($('cubes').value) || 2)) }, (_, i) => `${i + 1}. ${scramble(event)}`).join('\n')
-      : scramble(event));
-    at = scrambles.length === 1 ? 0 : at + 1;
+  let library = null;
+  let spare = null; // the next scramble, made early so there is no wait after a solve
+  async function official(ev) {
+    try {
+      library ||= import('../vendor/cubing/scramble.js');
+      const { randomScrambleForEvent } = await library;
+      return (await randomScrambleForEvent(ev)).toString();
+    } catch (error) {
+      console.error('Official-style scramble failed', error);
+      $('warning').textContent = 'Using random-move scrambles: the scramble library did not load.';
+      return scramble(ev);
+    }
+  }
+  async function make(ev, cubes) {
+    if (ev !== '333mbf') return official(ev);
+    const list = [];
+    for (let i = 1; i <= cubes; i++) list.push(`${i}. ${await official('333bf')}`);
+    return list.join('\n');
+  }
+  // An empty string in the list means that scramble is still being made.
+  const next = async () => {
+    if (at < scrambles.length - 1) { at++; showScramble(); return; }
+    if (scrambles.length && !scrambles.at(-1)) return;
+    const list = scrambles;
+    const i = list.push('') - 1;
+    at = i;
     showScramble();
+    const ev = event;
+    const cubes = Math.min(60, Math.max(2, Number($('cubes').value) || 2));
+    const key = `${ev}|${cubes}`;
+    const job = spare?.key === key ? spare.job : make(ev, cubes);
+    spare = null;
+    list[i] = await job;
+    if (list !== scrambles) return; // the event changed while waiting
+    if (at === i) showScramble();
+    spare = { key, job: make(ev, cubes) };
   };
   const add = (t, p) => {
     solves().push({ t, p, s: scrambles[at], d: new Date().toISOString() });
@@ -199,7 +230,7 @@ function start() {
   }
 
   function press() {
-    if (fmc) return;
+    if (fmc || (phase === 'idle' && !scrambles[at])) return;
     if (phase === 'running') {
       cancelAnimationFrame(frame);
       phase = 'stopped';
@@ -274,6 +305,7 @@ function start() {
   $('typed').addEventListener('submit', (e) => {
     e.preventDefault();
     const t = parseTime($('typed-time').value);
+    if (idle() && !scrambles[at]) return;
     if (!idle() || t === null) { $('warning').textContent = fmc ? 'Type a whole number of moves.' : 'Type a time like 12.34 or 1:02.34.'; return; }
     $('warning').textContent = '';
     $('typed-time').value = '';
