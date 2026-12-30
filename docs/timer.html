@@ -13,6 +13,11 @@
 .timer-table { margin: 1rem auto; border-collapse: collapse; }
 .timer-table td, .timer-table th { padding: 0.2rem 1rem; }
 [hidden] { display: none !important; }
+.layout-bar { display: none; border-top: 2px dashed var(--panel-border); padding-top: 0.6rem; }
+.editing .layout-bar { display: flex; }
+[data-panel].off { display: none; }
+.editing [data-panel].off { display: block; }
+.editing [data-panel].off > :not(.layout-bar) { display: none; }
 #graph { width: 100%; max-width: 600px; }
 #pbs { list-style: none; padding: 0; max-height: 10rem; overflow: auto; }
 </style>
@@ -20,6 +25,7 @@
 <body class="hub">
   <header class="hub-header">
     <strong>Timer</strong>
+    <a href="settings.html">Themes</a>
     <a href="home.html">Home</a>
   </header>
   <main class="timer-main">
@@ -30,7 +36,12 @@
       <button type="button" id="rename" class="csv-btn">Rename</button>
       <button type="button" id="delete-session" class="csv-btn">Delete session</button>
       <label><input type="checkbox" id="inspect"> Inspection</label>
+      <label><input type="checkbox" id="voice"> Speak 8 and 12 second warnings</label>
+      <select id="phases" aria-label="Multi-phase splits"></select>
+      <button type="button" id="edit-layout" class="csv-btn">Edit layout</button>
     </div>
+    <details><summary>Keyboard shortcuts</summary><p>Space: start. Any key: stop or split. Escape: cancel inspection. 2: +2. D: DNF. Delete or Backspace: delete the solve. Left and right arrows: previous and next scramble.</p></details>
+    <section data-panel="Scramble">
     <label id="cubes-label" hidden>Cubes <input type="number" id="cubes" class="number-input" min="2" max="60" value="2"></label>
     <p id="scramble" style="white-space:pre-line"></p>
     <div id="drawing"></div>
@@ -38,11 +49,15 @@
       <button type="button" id="prev" class="csv-btn">Previous scramble</button>
       <button type="button" id="next" class="csv-btn">Next scramble</button>
     </div>
-    <div id="pad"><div id="time">0.00</div><p>Hold space (or press here), then let go to start</p></div>
+    </section>
+    <section data-panel="Timer">
+    <div id="pad"><div id="time">0.00</div><p id="call" role="status"></p><p>Hold space (or press here), then let go to start</p></div>
     <form id="typed" class="timer-row">
       <input id="typed-time" inputmode="decimal" placeholder="Type a time, e.g. 1234" aria-label="Type a time">
       <button class="csv-btn">Add time</button>
     </form>
+    </section>
+    <section data-panel="Solves">
     <p id="stats"></p>
     <label>Target time <input id="target" inputmode="decimal" size="7"></label>
     <p id="warning" role="status"></p>
@@ -54,15 +69,24 @@
       <input id="comment" placeholder="Comment on this solve" aria-label="Comment">
     </div>
     <ol id="history" reversed></ol>
+    </section>
+    <section data-panel="Averages">
     <table class="timer-table"><thead><tr><th></th><th>Current</th><th>Best</th></tr></thead><tbody id="averages"></tbody></table>
+    </section>
+    <section data-panel="Graph">
     <svg id="graph" viewBox="0 0 600 200" role="img" aria-label="Graph of recent times"></svg>
     <p>Dots are singles, the purple line is ao5, the gold line is ao12, the dashed line is your target.</p>
+    </section>
+    <section data-panel="Personal bests">
     <label>Personal best history <select id="pb-size"></select></label>
     <ul id="pbs"></ul>
+    </section>
+    <section data-panel="Backup">
     <div class="timer-row">
       <button type="button" id="export" class="csv-btn">Export backup</button>
       <label>Import a backup or csTimer file <input type="file" id="import" accept=".json,.txt"></label>
     </div>
+    </section>
   </main>
   <script type="module" src="js/timer.js"></script>
 </body>
