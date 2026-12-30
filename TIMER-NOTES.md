@@ -1,8 +1,8 @@
 # Timer notes
 
 Now: `docs/timer.html` + `docs/js/timer.js`. Hold to start (space or touch), +2/DNF/delete on the last solve,
-best/mo3/ao5/ao12, saved per event in the browser. Scrambles are random moves, not official random-state.
-No Square-1, Clock, FTO, FMC or blindfolded events yet. csTimer is GPL licensed: check before copying code.
+best/mo3/ao5/ao12, saved per event in the browser. Scrambles come from cubing.js 0.66.1 (docs/vendor/cubing, MPL-2.0), with random moves as a fallback.
+Drawings for NxN cubes only so far. csTimer is GPL licensed: check before copying code.
 
 ## Plan (agreed 29 Dec 2026)
 Goal: a more modern csTimer. Anything not listed was turned down. Keep it off the home page until complete.
