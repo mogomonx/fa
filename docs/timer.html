@@ -9,27 +9,16 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="home.css">
 <script src="js/theme.js"></script>
-<style>
-.timer-table { margin: 1rem auto; border-collapse: collapse; }
-.timer-table td, .timer-table th { padding: 0.2rem 1rem; }
-[hidden] { display: none !important; }
-.layout-bar { display: none; border-top: 2px dashed var(--panel-border); padding-top: 0.6rem; }
-.editing .layout-bar { display: flex; }
-[data-panel].off { display: none; }
-.editing [data-panel].off { display: block; }
-.editing [data-panel].off > :not(.layout-bar) { display: none; }
-#graph { width: 100%; max-width: 600px; }
-#pbs { list-style: none; padding: 0; max-height: 10rem; overflow: auto; }
-</style>
+<link rel="stylesheet" href="timer.css">
 </head>
 <body class="hub">
   <header class="hub-header">
-    <strong>Timer</strong>
+    <strong class="brand"><img src="img/logo.svg" alt="">Timer</strong>
     <a href="settings.html">Themes</a>
     <a href="home.html">Home</a>
   </header>
   <main class="timer-main">
-    <div class="timer-row">
+    <div class="timer-row toolbar">
       <select id="event" aria-label="Event"></select>
       <select id="session" aria-label="Session"></select>
       <button type="button" id="new-session" class="csv-btn">New session</button>
@@ -38,10 +27,16 @@
       <label><input type="checkbox" id="inspect"> Inspection</label>
       <label><input type="checkbox" id="voice"> Speak 8 and 12 second warnings</label>
       <select id="phases" aria-label="Multi-phase splits"></select>
+      <label><input type="checkbox" id="focus"> Full screen while solving</label>
+      <label><input type="checkbox" id="hide-time"> Hide time while solving</label>
+      <label>Time font <select id="time-font"></select></label>
+      <label>Time size <input type="range" id="time-size" min="0.5" max="1.4" step="0.1"></label>
       <button type="button" id="edit-layout" class="csv-btn">Edit layout</button>
+      <button type="button" id="reset-layout" class="csv-btn">Reset layout</button>
     </div>
     <details><summary>Keyboard shortcuts</summary><p>Space: start. Any key: stop or split. Escape: cancel inspection. 2: +2. D: DNF. Delete or Backspace: delete the solve. Left and right arrows: previous and next scramble.</p></details>
     <section data-panel="Scramble">
+    <h2>Scramble</h2>
     <label id="cubes-label" hidden>Cubes <input type="number" id="cubes" class="number-input" min="2" max="60" value="2"></label>
     <p id="scramble" style="white-space:pre-line"></p>
     <div id="drawing"></div>
@@ -51,6 +46,7 @@
     </div>
     </section>
     <section data-panel="Timer">
+    <h2>Timer</h2>
     <div id="pad"><div id="time">0.00</div><p id="call" role="status"></p><p>Hold space (or press here), then let go to start</p></div>
     <form id="typed" class="timer-row">
       <input id="typed-time" inputmode="decimal" placeholder="Type a time, e.g. 1234" aria-label="Type a time">
@@ -58,6 +54,7 @@
     </form>
     </section>
     <section data-panel="Solves">
+    <h2>Solves</h2>
     <p id="stats"></p>
     <label>Target time <input id="target" inputmode="decimal" size="7"></label>
     <p id="warning" role="status"></p>
@@ -71,17 +68,21 @@
     <ol id="history" reversed></ol>
     </section>
     <section data-panel="Averages">
+    <h2>Averages</h2>
     <table class="timer-table"><thead><tr><th></th><th>Current</th><th>Best</th></tr></thead><tbody id="averages"></tbody></table>
     </section>
     <section data-panel="Graph">
+    <h2>Graph</h2>
     <svg id="graph" viewBox="0 0 600 200" role="img" aria-label="Graph of recent times"></svg>
     <p>Dots are singles, the purple line is ao5, the gold line is ao12, the dashed line is your target.</p>
     </section>
     <section data-panel="Personal bests">
+    <h2>Personal bests</h2>
     <label>Personal best history <select id="pb-size"></select></label>
     <ul id="pbs"></ul>
     </section>
     <section data-panel="Backup">
+    <h2>Backup</h2>
     <div class="timer-row">
       <button type="button" id="export" class="csv-btn">Export backup</button>
       <label>Import a backup or csTimer file <input type="file" id="import" accept=".json,.txt"></label>
