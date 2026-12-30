@@ -1,9 +1,13 @@
 // Practice timer. Solves are saved in this browser only (localStorage).
 // Scrambles are random moves, NOT the official random-state scrambles used at competitions.
 import { setupExtras } from './timer-stats.js';
+import { orient, clock, sq1 } from './timer-events.js';
+import { cubeSvg } from './timer-draw.js';
 
 const KEY = 'fa-timer-v1';
-const EVENTS = { '333': '3x3', '222': '2x2', '444': '4x4', '555': '5x5', '666': '6x6', '777': '7x7', '333oh': '3x3 one-handed', pyram: 'Pyraminx', skewb: 'Skewb', minx: 'Megaminx', fto: 'FTO' };
+const EVENTS = { '333': '3x3', '222': '2x2', '444': '4x4', '555': '5x5', '666': '6x6', '777': '7x7', '333oh': '3x3 one-handed', pyram: 'Pyraminx', skewb: 'Skewb', minx: 'Megaminx', fto: 'FTO', sq1: 'Square-1', clock: 'Clock', '333bf': '3x3 blindfolded', '444bf': '4x4 blindfolded', '555bf': '5x5 blindfolded', '333fm': 'Fewest moves', '333mbf': 'Multi-blind' };
+const SIZE = { '222': 2, '333': 3, '333oh': 3, '444': 4, '555': 5, '666': 6, '777': 7, '333bf': 3, '444bf': 4, '555bf': 5, '333fm': 3, '333mbf': 3 };
+let fmc = false; // Fewest Moves results are move counts, stored as moves x 1000
 const HOLD_MS = 300;
 
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
@@ -25,6 +29,19 @@ function moves(faces, axisOf, length, suffixes) {
 }
 
 export function scramble(event) {
+  if (event === 'clock') return clock();
+  if (event === 'sq1') return sq1();
+  const wide = ['', 'Rw', 'Rw2', "Rw'", 'Fw', "Fw'"];
+  const top = ['', 'Uw', 'Uw2', "Uw'"];
+  if (event === '333bf' || event === '333mbf') return `${scramble('333')} ${orient(wide, top)}`.trim();
+  if (event === '444bf') return `${scramble('444')} ${orient(['', 'x', "x'", 'x2', 'z', "z'"], ['', 'y', "y'", 'y2'])}`.trim();
+  if (event === '555bf') return `${scramble('555')} ${orient(wide.map((m) => m && `3${m}`), top.map((m) => m && `3${m}`))}`.trim();
+  if (event === '333fm') {
+    let middle;
+    // The middle must not merge with the R' U' F padding on either side.
+    do middle = scramble('333').split(' '); while (/^[FB]/.test(middle[0]) || /^[RL]/.test(middle.at(-1)));
+    return `R' U' F ${middle.join(' ')} R' U' F`;
+  }
   const cube = { '222': [2, 9], '333': [3, 20], '333oh': [3, 20], '444': [4, 44], '555': [5, 60], '666': [6, 80], '777': [7, 100] }[event];
   if (cube) {
     const [size, length] = cube;
@@ -59,6 +76,7 @@ export const value = (x) => (x.p === 'DNF' ? Infinity : Math.floor(x.t / 10) + (
 export function format(cs) {
   if (cs === null) return '-';
   if (cs === Infinity) return 'DNF';
+  if (fmc) return cs % 100 ? (cs / 100).toFixed(2) : String(cs / 100);
   const m = Math.floor(cs / 6000);
   const s = ((cs % 6000) / 100).toFixed(2);
   return m ? `${m}:${s.padStart(5, '0')}` : s;
@@ -76,6 +94,7 @@ export function average(solves, n) {
 // "12.34", "1:02.34" or digits only ("1234" is 12.34). Returns milliseconds, or null.
 export function parseTime(text) {
   let s = text.trim();
+  if (fmc) return /^\d+$/.test(s) && Number(s) > 0 ? Number(s) * 1000 : null;
   if (/^\d+$/.test(s)) {
     const d = s.padStart(3, '0');
     const min = d.slice(0, -4);
@@ -116,6 +135,11 @@ function start() {
   };
 
   function draw() {
+    fmc = event === '333fm';
+    $('pad').hidden = fmc;
+    $('plus2').hidden = fmc;
+    $('cubes-label').hidden = event !== '333mbf';
+    $('typed-time').placeholder = fmc ? 'Type your move count, e.g. 28' : 'Type a time, e.g. 1234';
     const list = solves();
     const last = list.at(-1);
     $('time').textContent = last ? shown(last) : '0.00';
@@ -144,11 +168,15 @@ function start() {
   const colour = (c) => { $('time').style.color = c; };
   const showScramble = () => {
     $('scramble').textContent = scrambles[at];
+    // Multi-blind lists several cubes, so there is no single drawing.
+    $('drawing').innerHTML = SIZE[event] && event !== '333mbf' ? cubeSvg(SIZE[event], scrambles[at]) : '';
     $('prev').disabled = at === 0;
   };
   const render = setupExtras({ data, event: () => event, session, known: Object.keys(EVENTS), save: () => save(), draw, idle: () => phase === 'idle' });
   const next = () => {
-    if (at >= scrambles.length - 1) scrambles.push(scramble(event));
+    if (at >= scrambles.length - 1) scrambles.push(event === '333mbf'
+      ? Array.from({ length: Math.min(60, Math.max(2, Number($('cubes').value) || 2)) }, (_, i) => `${i + 1}. ${scramble(event)}`).join('\n')
+      : scramble(event));
     at = scrambles.length === 1 ? 0 : at + 1;
     showScramble();
   };
@@ -171,12 +199,13 @@ function start() {
   }
 
   function press() {
+    if (fmc) return;
     if (phase === 'running') {
       cancelAnimationFrame(frame);
       phase = 'stopped';
       add(Math.round(performance.now() - began), penaltyNow);
       penaltyNow = '';
-    } else if (phase === 'idle' && data.inspect) {
+    } else if (phase === 'idle' && data.inspect && !event.endsWith('bf')) {
       phase = 'arming';
     } else if (phase === 'idle' || phase === 'inspecting') {
       phase = 'holding';
@@ -245,13 +274,14 @@ function start() {
   $('typed').addEventListener('submit', (e) => {
     e.preventDefault();
     const t = parseTime($('typed-time').value);
-    if (!idle() || t === null) { $('warning').textContent = 'Type a time like 12.34 or 1:02.34.'; return; }
+    if (!idle() || t === null) { $('warning').textContent = fmc ? 'Type a whole number of moves.' : 'Type a time like 12.34 or 1:02.34.'; return; }
     $('warning').textContent = '';
     $('typed-time').value = '';
     add(t, '');
   });
   $('prev').addEventListener('click', () => { if (idle() && at > 0) { at--; showScramble(); } });
   $('next').addEventListener('click', () => { if (idle()) next(); });
+  $('cubes').addEventListener('change', () => { scrambles = []; at = 0; next(); });
   $('inspect').checked = !!data.inspect;
   $('inspect').addEventListener('change', () => { data.inspect = $('inspect').checked; $('inspect').blur(); save(); });
   $('session').addEventListener('change', () => {
@@ -275,12 +305,12 @@ function start() {
     event = data.event = select.value;
     select.blur(); // so space goes to the timer, not the menu
     scrambles = []; at = 0; picked = null;
-    save(); next(); draw();
+    save(); draw(); next();
   });
 
   if (!canSave) $('warning').textContent = 'Saved times could not be read, so nothing will be saved this visit.';
-  next();
   draw();
+  next();
 }
 
 if (typeof document !== 'undefined') start();
