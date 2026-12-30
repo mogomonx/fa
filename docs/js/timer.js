@@ -141,6 +141,9 @@ function start() {
   function draw() {
     fmc = event === '333fm';
     $('pad').hidden = fmc;
+    const manual = data.input === 'manual';
+    $('hint').hidden = manual;
+    $('typed').hidden = !manual && !fmc;
     $('plus2').hidden = fmc;
     $('cubes-label').hidden = event !== '333mbf';
     $('typed-time').placeholder = fmc ? 'Type your move count, e.g. 28' : 'Type a time, e.g. 1234';
@@ -251,7 +254,7 @@ function start() {
   const focus = () => document.body.classList.toggle('focus', !!data.focus && !['idle', 'stopped'].includes(phase));
 
   function press() {
-    if (fmc || (phase === 'idle' && !scrambles[at])) return;
+    if (fmc || (phase === 'idle' && (data.input === 'manual' || !scrambles[at]))) return;
     if (phase === 'running') {
       const elapsed = Math.round(performance.now() - began);
       const phases = data.phases || 1;
@@ -361,6 +364,8 @@ function start() {
   $('phases').addEventListener('change', () => { data.phases = Number($('phases').value); $('phases').blur(); save(); });
   $('voice').checked = !!data.voice;
   $('voice').addEventListener('change', () => { data.voice = $('voice').checked; $('voice').blur(); save(); });
+  $('input').value = data.input || 'keyboard';
+  $('input').addEventListener('change', () => { data.input = $('input').value; $('input').blur(); save(); draw(); });
   for (const [id, key] of [['focus', 'focus'], ['hide-time', 'hideTime']]) {
     $(id).checked = !!data[key];
     $(id).addEventListener('change', () => { data[key] = $(id).checked; $(id).blur(); save(); });
