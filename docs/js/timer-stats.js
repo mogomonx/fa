@@ -40,7 +40,7 @@ export function removeSession(data, ev, n) {
   (data.current ||= {})[ev] = Math.min(n, data.count[ev]);
 }
 
-const CS_TYPES = { '': '333', '333': '333', '222so': '222', '444wca': '444', '555wca': '555', '666wca': '666', '777wca': '777', '333oh': '333oh', pyrso: 'pyram', skbso: 'skewb', mgmp: 'minx' };
+const CS_TYPES = { '': '333', '333': '333', '222so': '222', '444wca': '444', '555wca': '555', '666wca': '666', '777wca': '777', '333oh': '333oh', pyrso: 'pyram', skbso: 'skewb', mgmp: 'minx', sqrs: 'sq1', clkwca: 'clock', '333ni': '333bf', '444bld': '444bf', '555bld': '555bf', '333fm': '333fm', r3ni: '333mbf' };
 
 // Reads a backup from this timer or a csTimer export. Returns how many solves were added.
 export function importText(data, text, fallback, known) {
