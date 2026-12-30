@@ -161,7 +161,7 @@ function start() {
       return li;
     }).reverse());
     const phases = sel?.ph?.map((ms, i) => format(Math.floor((ms - (sel.ph[i - 1] || 0)) / 10)));
-    $('selected').textContent = sel ? `Solve ${list.indexOf(sel) + 1}: ${shown(sel)}. ${phases ? `Phases: ${phases.join(' + ')}. ` : ''}${sel.s}` : '';
+    $('selected').textContent = sel ? `Solve ${list.indexOf(sel) + 1}: ${shown(sel)}. ${phases ? `${/bf$/.test(event) && phases.length === 2 ? `Memo ${phases[0]}, execution ${phases[1]}` : `Phases: ${phases.join(' + ')}`}. ` : ''}${sel.s}` : '';
     $('comment').value = sel?.c || '';
     $('comment').disabled = !sel;
     $('session').replaceChildren(...Array.from({ length: sessions() }, (_, i) => new Option(data.names?.[i ? `${event}|${i + 1}` : event] || `Session ${i + 1}`, i + 1)));
@@ -242,6 +242,10 @@ function start() {
     $('call').textContent = '';
   }
 
+  // Memo and execution are the two phases of a blindfolded solve.
+  const phaseName = (i) => (data.phases === 2 && /bf$/.test(event) ? ['Memo', 'Execution'][i] : `Phase ${i + 1} of ${data.phases}`);
+  const focus = () => document.body.classList.toggle('focus', !!data.focus && !['idle', 'stopped'].includes(phase));
+
   function press() {
     if (fmc || (phase === 'idle' && !scrambles[at])) return;
     if (phase === 'running') {
@@ -250,7 +254,7 @@ function start() {
       if (splits.length < phases - 1) {
         splits.push(elapsed);
         $('call').style.color = '';
-        $('call').textContent = `Phase ${splits.length + 1} of ${phases}`;
+        $('call').textContent = phaseName(splits.length);
         return;
       }
       cancelAnimationFrame(frame);
@@ -279,9 +283,9 @@ function start() {
       phase = 'running';
       began = performance.now();
       splits = [];
-      if (data.phases > 1) $('call').textContent = `Phase 1 of ${data.phases}`;
+      if (data.phases > 1) $('call').textContent = phaseName(0);
       const tick = () => {
-        $('time').textContent = format(Math.floor((performance.now() - began) / 10));
+        $('time').textContent = data.hideTime ? 'Solving' : format(Math.floor((performance.now() - began) / 10));
         frame = requestAnimationFrame(tick);
       };
       tick();
@@ -290,6 +294,9 @@ function start() {
     }
   }
 
+  for (const type of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'pointercancel']) {
+    window.addEventListener(type, () => queueMicrotask(focus));
+  }
   // Space starts; any key stops.
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Escape' && inspectFrom) { stopInspection(); clearTimeout(hold); phase = 'idle'; colour(''); draw(); return; }
@@ -350,6 +357,10 @@ function start() {
   $('phases').addEventListener('change', () => { data.phases = Number($('phases').value); $('phases').blur(); save(); });
   $('voice').checked = !!data.voice;
   $('voice').addEventListener('change', () => { data.voice = $('voice').checked; $('voice').blur(); save(); });
+  for (const [id, key] of [['focus', 'focus'], ['hide-time', 'hideTime']]) {
+    $(id).checked = !!data[key];
+    $(id).addEventListener('change', () => { data[key] = $(id).checked; $(id).blur(); save(); });
+  }
   setupLayout();
 
   $('cubes').addEventListener('change', () => { scrambles = []; at = 0; next(); });
