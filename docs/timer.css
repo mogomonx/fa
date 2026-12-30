@@ -67,3 +67,19 @@ body:not(.stats-view) .timer-main > [data-panel] { display: none; }
   #drawing { position: static; width: 60%; }
   .clock > #typed, .clock > .timer-row { max-width: none; }
 }
+
+/* Dropdowns */
+.timer-main select { appearance: none; height: 2.4rem; padding: 0 2rem 0 0.8rem; font: inherit; color: var(--text); cursor: pointer;
+  border: 1px solid var(--panel-border); border-radius: 6px;
+  background: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%) right 0.95rem center / 5px 5px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--text-dim) 50%) right 0.65rem center / 5px 5px no-repeat, var(--panel); }
+.timer-main select:hover, .timer-main select:focus-visible { border-color: var(--accent); }
+.timer-main option { background: var(--panel); color: var(--text); }
+/* Browsers that can style the open list too */
+@supports (appearance: base-select) {
+  .timer-main select, .timer-main ::picker(select) { appearance: base-select; }
+  .timer-main select { background: var(--panel); padding: 0 0.8rem; align-items: center; gap: 0.6rem; }
+  .timer-main ::picker(select) { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 6px; padding: 0.3rem; margin-top: 0.3rem; max-height: 60vh; }
+  .timer-main option { border-radius: 4px; padding: 0.4rem 0.8rem; }
+  .timer-main option:hover, .timer-main option:checked { background: var(--panel-border); }
+}
