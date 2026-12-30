@@ -1,7 +1,7 @@
 // Practice timer. Solves are saved in this browser only (localStorage).
 // Scrambles come from cubing.js (random-state where the WCA uses it). If it cannot load,
 // the random-move scrambles below are used instead and the page says so.
-import { setupExtras } from './timer-stats.js';
+import { setupExtras, rolling } from './timer-stats.js';
 import { orient, clock, sq1 } from './timer-events.js';
 import { cubeSvg } from './timer-draw.js';
 import { setupLayout } from './timer-layout.js';
@@ -148,12 +148,16 @@ function start() {
     const last = list.at(-1);
     $('time').textContent = last ? shown(last) : '0.00';
     const sel = selected();
+    const ao5 = rolling(list, 5);
+    const ao12 = rolling(list, 12);
+    const cell = (v) => (v === null || v === undefined ? '-' : format(v));
+    $('quick').textContent = `ao5: ${cell(ao5.at(-1))}   ao12: ${cell(ao12.at(-1))}`;
     $('history').replaceChildren(...list.map((x, i) => {
       const li = document.createElement('li');
       li.value = i + 1;
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = shown(x) + (x.c ? ` (${x.c})` : '');
+      b.append(...[shown(x) + (x.c ? ' *' : ''), cell(ao5[i]), cell(ao12[i])].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
       b.title = x.s;
       b.setAttribute('aria-pressed', x === sel);
       b.addEventListener('click', () => { picked = x; b.blur(); draw(); });
