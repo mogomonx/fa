@@ -12,6 +12,7 @@
 <style>
 .timer-table { margin: 1rem auto; border-collapse: collapse; }
 .timer-table td, .timer-table th { padding: 0.2rem 1rem; }
+[hidden] { display: none !important; }
 #graph { width: 100%; max-width: 600px; }
 #pbs { list-style: none; padding: 0; max-height: 10rem; overflow: auto; }
 </style>
@@ -30,7 +31,9 @@
       <button type="button" id="delete-session" class="csv-btn">Delete session</button>
       <label><input type="checkbox" id="inspect"> Inspection</label>
     </div>
+    <label id="cubes-label" hidden>Cubes <input type="number" id="cubes" class="number-input" min="2" max="60" value="2"></label>
     <p id="scramble" style="white-space:pre-line"></p>
+    <div id="drawing"></div>
     <div class="timer-row">
       <button type="button" id="prev" class="csv-btn">Previous scramble</button>
       <button type="button" id="next" class="csv-btn">Next scramble</button>
