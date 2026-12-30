@@ -1,0 +1,28 @@
+/* Timer page layout. Square, bordered panels like the home page. */
+[hidden] { display: none !important; }
+.timer-main { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1rem; align-items: start;
+  max-width: var(--page-max); margin: 0 auto; padding: 1rem clamp(0.75rem, 3vw, 3.5rem); text-align: center; }
+.toolbar, .timer-main > details { grid-column: 1 / -1; }
+.toolbar { border: 2px solid var(--panel-border); background: var(--panel); padding: 0.4rem; }
+[data-panel] { grid-column: span var(--span, 12); min-width: 0; overflow: auto; border: 2px solid var(--panel-border); background: var(--panel); padding: 0 1rem 1rem; }
+[data-panel] > h2 { margin: 0 -1rem 0.75rem; padding: 0.5rem 1rem; font-size: 0.95rem; text-align: left; border-bottom: 1px solid var(--panel-border); box-shadow: inset 4px 0 0 var(--accent); }
+#scramble { font-size: 1.5rem; margin: 0.5rem 0; }
+#pad { padding: 3rem 0; }
+#time { font-family: var(--time-font, ui-monospace, monospace); font-size: calc(clamp(3rem, 13vw, 9rem) * var(--time-size, 1)); overflow-wrap: anywhere; }
+.timer-table { margin: 0 auto; border-collapse: collapse; }
+.timer-table td, .timer-table th { padding: 0.25rem 0.8rem; border-bottom: 1px solid var(--panel-border); }
+#graph { width: 100%; }
+#pbs { list-style: none; padding: 0; max-height: 10rem; overflow: auto; }
+
+/* Editing the layout */
+.layout-bar { display: none; cursor: grab; }
+.editing .layout-bar { display: flex; }
+.editing [data-panel] { border-style: dashed; resize: vertical; }
+[data-panel].off { display: none; }
+.editing [data-panel].off { display: block; opacity: 0.5; }
+.editing [data-panel].off > :not(h2, .layout-bar) { display: none; }
+
+/* Full screen while solving */
+body.focus #pad { position: fixed; inset: 0; z-index: 50; background: var(--bg); display: flex; flex-direction: column; justify-content: center; }
+
+@media (max-width: 800px) { [data-panel] { grid-column: 1 / -1; } }
