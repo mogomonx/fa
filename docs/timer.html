@@ -25,7 +25,7 @@
     </header>
     <div id="settings-panel" class="tile" role="dialog" aria-label="Settings" hidden>
       <nav class="tabs"><button type="button" class="csv-btn" data-tab="Timer" aria-pressed="true">Timer</button><button type="button" class="csv-btn" data-tab="Display" aria-pressed="false">Display</button><button type="button" class="csv-btn" data-tab="Session" aria-pressed="false">Session</button><button type="button" class="csv-btn" data-tab="Shortcuts" aria-pressed="false">Shortcuts</button></nav>
-      <div class="pane" data-pane="Timer"><label><input type="checkbox" id="inspect"> Inspection</label><label><input type="checkbox" id="voice"> Speak 8 and 12 second warnings</label><select id="phases" aria-label="Multi-phase splits"></select><label><input type="checkbox" id="focus"> Full screen while solving</label><label><input type="checkbox" id="hide-time"> Hide time while solving</label></div>
+      <div class="pane" data-pane="Timer"><label>Timer input <select id="input"><option value="keyboard">Keyboard or touch</option><option value="manual">Manual (type times)</option></select></label><label><input type="checkbox" id="inspect"> Inspection</label><label><input type="checkbox" id="voice"> Speak 8 and 12 second warnings</label><select id="phases" aria-label="Multi-phase splits"></select><label><input type="checkbox" id="focus"> Full screen while solving</label><label><input type="checkbox" id="hide-time"> Hide time while solving</label></div>
       <div class="pane" data-pane="Display" hidden><label>Time font <select id="time-font"></select></label><label>Time size <input type="range" id="time-size" min="0.5" max="1.4" step="0.1"></label><a href="settings.html">Themes</a><button type="button" id="edit-layout" class="csv-btn">Edit layout</button><button type="button" id="reset-layout" class="csv-btn">Reset layout</button></div>
       <div class="pane" data-pane="Session" hidden><button type="button" id="rename" class="csv-btn">Rename</button><button type="button" id="delete-session" class="csv-btn">Delete session</button><label>Target time <input id="target" inputmode="decimal" size="7"></label></div>
       <div class="pane" data-pane="Shortcuts" hidden><p>Space: start. Any key: stop or split. Escape: cancel inspection. 2: +2. D: DNF. Delete or Backspace: delete the solve. Left and right arrows: previous and next scramble.</p></div>
@@ -45,7 +45,7 @@
     </div>
       <p id="warning" role="status"></p>
       <div class="clock">
-      <div id="pad"><div id="time">0.00</div><p id="call" role="status"></p><p>Hold space (or press here), then let go to start</p></div>
+      <div id="pad"><div id="time">0.00</div><p id="call" role="status"></p><p id="hint">Hold space (or press here), then let go to start</p></div>
       <p id="quick"></p>
       <p id="selected"></p>
       <div class="timer-row">
