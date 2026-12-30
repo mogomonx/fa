@@ -19,12 +19,14 @@ export function stickers(size, scramble) {
     }
   }
   for (const move of scramble.split(/\s+/)) {
-    const m = move.match(/^(\d)?([ULFRBD])(w)?(['2])?$/);
+    // x, y and z turn the whole cube the same way as R, U and F.
+    const whole = move.replace(/^[xyz]/, (a) => `${size}${{ x: 'R', y: 'U', z: 'F' }[a]}w`);
+    const m = whole.match(/^(\d)?([ULFRBD])(w)?(2'|['2])?$/);
     if (!m) continue;
     const k = FACES[m[2]][0];
     const width = m[3] ? Number(m[1] || 2) : 1;
     const layer = all.filter((s) => dot(s.p, k) >= size - 2 * width + 1);
-    const turns = m[4] === '2' ? 2 : m[4] === "'" ? 3 : 1;
+    const turns = m[4]?.startsWith('2') ? 2 : m[4] === "'" ? 3 : 1;
     const rotate = (v) => { const c = cross(k, v); return k.map((x, i) => x * dot(k, v) - c[i]); };
     for (let t = 0; t < turns; t++) for (const s of layer) { s.p = rotate(s.p); s.n = rotate(s.n); }
   }
