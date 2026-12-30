@@ -98,6 +98,14 @@ export function setupLayout() {
     if (e.code === 'Escape') stats(false);
   }, true);
 
+  for (const tab of document.querySelectorAll('[data-tab]')) {
+    tab.addEventListener('click', () => {
+      for (const t of document.querySelectorAll('[data-tab]')) t.setAttribute('aria-pressed', t === tab);
+      for (const p of document.querySelectorAll('[data-pane]')) p.hidden = p.dataset.pane !== tab.dataset.tab;
+      tab.blur();
+    });
+  }
+
   const style = document.documentElement.style;
   const look = () => {
     style.setProperty('--time-font', FONTS[saved.font] || FONTS.Monospace);
