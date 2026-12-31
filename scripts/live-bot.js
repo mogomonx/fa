@@ -362,8 +362,10 @@ const competitionFlag = (iso2) => (iso2 && iso2[0].toUpperCase() !== 'X' ? flagE
 
 // Links in the embeds: the name goes to the WCA profile, the title to the round on WCA Live.
 const profileUrl = (wcaId) => (wcaId && /^\d{4}[A-Z]{4}\d{2}$/.test(wcaId) ? `https://www.worldcubeassociation.org/persons/${wcaId}` : null);
+const compUrl = (id) =>
+  String(id).startsWith('wca-') ? `https://www.worldcubeassociation.org/competitions/${String(id).slice(4)}/live` : `https://live.worldcubeassociation.org/competitions/${id}`;
 const roundUrl = (competitionId, roundId) =>
-  competitionId && roundId ? `https://live.worldcubeassociation.org/competitions/${competitionId}/rounds/${roundId}` : null;
+  competitionId && roundId ? `${compUrl(competitionId)}/rounds/${String(roundId).split('~').pop()}` : null;
 // A person's results from one poll share a message; Discord allows 10 embeds, and a result takes up to 2 (top + stats card).
 const CARDS_PER_MESSAGE = 5;
 
@@ -773,30 +775,149 @@ async function alertAdmin(feedId, kind, key, title, text) {
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 // Competition dates are local dates, so look one day either side of today (UTC).
+// ---------------------------------------------------------------------------
+// The WCA website's own live results ("new system"). WCA Live is being phased out; both are read. Ids from here start
+// with "wca-" (competition), then "~<round>" and "~<registration>", so they never clash with WCA Live's numbers.
+// ---------------------------------------------------------------------------
+const WCA_LIVE_V1 = 'https://www.worldcubeassociation.org/api/v1/competitions';
+const isNew = (id) => String(id).startsWith('wca-');
+const COMPETITORS_CACHE = process.env.OFFICIAL_CACHE ? path.join(path.dirname(process.env.OFFICIAL_CACHE), 'competitors.json') : null;
+let competitorsCache;
+
+// fetchJson gives null on failure; here a failure must be an error.
+async function mustFetch(url, label) {
+  const data = await fetchJson(url, label);
+  if (!data) throw new Error(`${label} unreadable`);
+  return data;
+}
+
+async function findNewCompetitions(from, to) {
+  const found = new Map();
+  for (let page = 1; page <= 20; page++) {
+    const batch = await mustFetch(`${WCA_API}/competitions?scoretaking_software=internal&ongoing_and_future=${from}&per_page=100&page=${page}&end=${addDays(to, 7)}`, 'WCA competition list');
+    const before = found.size;
+    for (const c of batch) found.set(c.id, c);
+    if (!batch.length || found.size === before) break;
+  }
+  return [...found.values()]
+    .filter((c) => !c.cancelled_at && c.start_date <= to && c.end_date >= from)
+    .map((c) => ({ id: `wca-${c.id}`, wcaId: c.id, name: c.name, startDate: c.start_date, endDate: c.end_date }));
+}
+
+// Competitors and rounds, from the public WCIF. Kept on disk (6 hours, like the official bests) because it is large.
+async function loadNewCompetition(id) {
+  const wcaId = id.slice(4);
+  if (!competitorsCache) {
+    try { competitorsCache = JSON.parse(fs.readFileSync(COMPETITORS_CACHE, 'utf8')); } catch { competitorsCache = {}; }
+  }
+  if (!competitorsCache[wcaId]) {
+    const w = await mustFetch(`${WCA_API}/competitions/${encodeURIComponent(wcaId)}/wcif/public`, `WCIF ${wcaId}`);
+    competitorsCache[wcaId] = {
+      name: w.name,
+      competitors: (w.persons || []).filter((x) => x.wcaId && x.registration && x.registration.status === 'accepted').map((x) => ({ wcaId: x.wcaId, name: x.name })),
+      rounds: (w.events || []).flatMap((e) => (e.rounds || []).map((r, i) => ({ wcif: r.id, eventId: e.id, number: i + 1 }))),
+    };
+    if (COMPETITORS_CACHE) {
+      try {
+        fs.mkdirSync(path.dirname(COMPETITORS_CACHE), { recursive: true });
+        fs.writeFileSync(COMPETITORS_CACHE, JSON.stringify(competitorsCache));
+      } catch (e) { console.warn(`Could not save the competitor cache: ${e.message}`); }
+    }
+  }
+  const c = competitorsCache[wcaId];
+  const rounds = c.rounds.map((r) => ({ id: `${id}~${r.wcif}`, name: `Round ${r.number}`, number: r.number, eventId: r.eventId, eventName: EVENT_SHORT[r.eventId] || r.eventId }));
+  return { id, name: c.name, wcaId, competitors: c.competitors, rounds };
+}
+
+const newRoundExtras = new Map();
+async function loadNewRound(roundId) {
+  const [compId, wcif] = roundId.split('~');
+  const data = await mustFetch(`${WCA_LIVE_V1}/${encodeURIComponent(compId.slice(4))}/live/rounds/${wcif}`, `live round ${roundId}`);
+  const people = new Map((data.competitors || []).map((x) => [x.id, x]));
+  const results = (data.results || []).map((x) => {
+    const person = people.get(x.registration_id) || {};
+    return {
+      id: `${roundId}~${x.registration_id}`,
+      enteredAt: x.last_attempt_entered_at || x.entered_at || null,
+      best: x.best,
+      average: x.average,
+      singleRecordTag: x.single_record_tag || null,
+      averageRecordTag: x.average_record_tag || null,
+      attempts: [...(x.attempts || [])].sort((a, b) => a.attempt_number - b.attempt_number).map((a) => ({ result: a.value })),
+      person: { wcaId: person.wca_id || null, name: person.name, country: { iso2: person.country_iso2 } },
+      ranking: x.global_pos,
+      advancing: x.advancing,
+    };
+  });
+  newRoundExtras.set(roundId, new Map(results.map((r) => [r.id, r])));
+  // Only "true" is certain (no-shows stay blank); otherwise the usual checks decide.
+  const finished = results.length > 0 && data.completed_competitors >= results.length ? true : undefined;
+  return { results, finished };
+}
+
+// The new system's recent records, in the shape WCA Live's recentRecords has.
+async function newRecords(wanted) {
+  const list = await mustFetch(`${WCA_LIVE_V1}/live/records`, 'WCA live records');
+  const out = [];
+  for (const rec of list) {
+    if (!wanted(rec)) continue;
+    const compId = `wca-${rec.competition_id}`;
+    const roundId = `${compId}~${rec.round_wcif_id}`;
+    try {
+      const { results } = await loadNewRound(roundId);
+      const res = results.find((r) => r.person.name === rec.name && (rec.record_type === 'single' ? r.best : r.average) === rec.value);
+      if (!res) continue;
+      const number = Number((/-r(\d+)/.exec(rec.round_wcif_id) || [])[1]) || undefined;
+      out.push({
+        tag: rec.record_tag,
+        type: rec.record_type,
+        attemptResult: rec.value,
+        result: {
+          ...res,
+          round: { id: roundId, number, name: `Round ${number}`, competitionEvent: { competition: { id: compId, name: rec.competition_name, wcaId: rec.competition_id }, event: { id: rec.event_id, name: EVENT_SHORT[rec.event_id] || rec.event_id } } },
+        },
+      });
+    } catch (e) {
+      console.warn(`Could not read the round of a record (${e.message})`);
+    }
+  }
+  return out;
+}
+
 async function findCompetitions() {
   const found = new Map();
-  const from = isoDay(Date.now() - 6 * 86400000);
-  const r = await live(`{ competitions(from:"${from}", limit:${COMPETITION_LIMIT}) { id name wcaId startDate endDate } }`);
-  if (!r.data || !r.data.competitions) {
-    throw new Error(`competition list failed: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
-  }
-  const list = r.data.competitions;
-  if (list.length >= COMPETITION_LIMIT) {
-    console.warn(`The competition list hit its limit of ${COMPETITION_LIMIT}; a running competition could be missing. Use LIVE_COMPETITION_IDS.`);
-  }
   const earliestEnd = isoDay(Date.now() - 86400000);
   const latestStart = isoDay(Date.now() + 86400000);
-  for (const c of list) {
-    if (c.startDate <= latestStart && c.endDate >= earliestEnd) found.set(String(c.id), c);
+  const errors = [];
+  try {
+    const r = await live(`{ competitions(from:"${isoDay(Date.now() - 6 * 86400000)}", limit:${COMPETITION_LIMIT}) { id name wcaId startDate endDate } }`);
+    if (!r.data || !r.data.competitions) throw new Error(JSON.stringify(r.errors || r).slice(0, 200));
+    if (r.data.competitions.length >= COMPETITION_LIMIT) console.warn(`The WCA Live competition list hit its limit of ${COMPETITION_LIMIT}`);
+    for (const c of r.data.competitions) if (c.startDate <= latestStart && c.endDate >= earliestEnd) found.set(String(c.id), c);
+  } catch (e) {
+    errors.push(`WCA Live: ${e.message}`);
   }
+  try {
+    for (const c of await findNewCompetitions(earliestEnd, latestStart)) found.set(c.id, c);
+  } catch (e) {
+    errors.push(`WCA website: ${e.message}`);
+  }
+  if (errors.length === 2) throw new Error(`competition list failed: ${errors.join('; ')}`);
+  errors.forEach((e) => console.warn(`Competition list incomplete (${e})`));
   for (const id of (process.env.LIVE_COMPETITION_IDS || '').split(',').map((s) => s.trim())) {
-    if (/^[0-9]+$/.test(id) && !found.has(id)) found.set(id, { id, name: null });
+    if (/^([0-9]+|wca-[A-Za-z0-9]+)$/.test(id) && !found.has(id)) found.set(id, { id, name: null });
   }
   return [...found.values()];
 }
 
 async function loadCompetition(id) {
   if (detailCache.has(id)) return detailCache.get(id);
+  if (isNew(id)) {
+    let found = null;
+    try { found = await loadNewCompetition(id); } catch (e) { console.warn(`Could not read competition ${id}: ${e.message}`); }
+    detailCache.set(id, found);
+    return found;
+  }
   const r = await live(
     `{ competition(id:"${id}") { id name wcaId competitors { wcaId name } competitionEvents { event { id name } rounds { id name number } } } }`
   );
@@ -885,8 +1006,20 @@ async function loadRoundResults(rounds, fields = { round: new Set(), result: new
     });
   }
 
-  for (let i = 0; i < rounds.length; i += ROUND_BATCH) {
-    await load(rounds.slice(i, i + ROUND_BATCH), true);
+  for (const rd of rounds.filter((x) => isNew(x.id))) {
+    try {
+      const { results, finished } = await loadNewRound(rd.id);
+      out.set(rd.id, results);
+      out.meta.set(rd.id, { finished });
+    } catch (e) {
+      console.error(`Round ${rd.id} could not be read (${e.message})`);
+      out.failed.push(rd.id);
+    }
+    await sleep(100);
+  }
+  const old = rounds.filter((x) => !isNew(x.id));
+  for (let i = 0; i < old.length; i += ROUND_BATCH) {
+    await load(old.slice(i, i + ROUND_BATCH), true);
     await sleep(250);
   }
   if (out.failed.length) console.error(`${out.failed.length} round(s) could not be read; PRs in them are not announced this run`);
@@ -895,6 +1028,7 @@ async function loadRoundResults(rounds, fields = { round: new Set(), result: new
 
 // Place in the round and "advancing" for one finished round (a small query, only used for round overviews and podiums).
 async function loadRoundExtras(roundId) {
+  if (isNew(roundId)) return newRoundExtras.get(roundId) || null;
   const r = await live(`{ round(id:"${roundId}") { id results { id ranking advancing } } }`);
   const round = r.data && r.data.round;
   if (!round) {
@@ -1188,7 +1322,7 @@ async function checkSilence(feed, detail, trackedIds, resultsByRound) {
     `No new results at ${detail.name}`,
     `The newest result was entered <t:${Math.floor(newest / 1000)}:R>, but ${open.slice(0, 5).join(', ')}${open.length > 5 ? ` +${open.length - 5} more` : ''} ` +
       `with ${groupLabel(feed)} members ${open.length === 1 ? 'is' : 'are'} not finished. WCA Live may be stuck, or the competition is paused. ` +
-      `https://live.worldcubeassociation.org/competitions/${detail.id}`
+      `${compUrl(detail.id)}`
   );
 }
 
@@ -1715,7 +1849,8 @@ async function runWeekendOverview(feed, ctx, force) {
   const list = await live(`{ competitions(from:"${addDays(friday, -3)}", limit:${COMPETITION_LIMIT}) { id name wcaId startDate endDate } }`);
   if (!list.data || !list.data.competitions) throw new Error(`weekend competition list failed: ${JSON.stringify(list.errors || list).slice(0, 200)}`);
   const weekendComps = list.data.competitions.filter((c) => c.startDate <= sunday && c.endDate >= friday);
-  console.log(`[${feed.id}] weekend ${friday} to ${sunday}: ${weekendComps.length} competitions in WCA Live`);
+  weekendComps.push(...(await findNewCompetitions(friday, sunday)));
+  console.log(`[${feed.id}] weekend ${friday} to ${sunday}: ${weekendComps.length} competitions on WCA Live and the WCA website`);
 
   const color = embedColor({ embedColor: feed.overviewColor || COLOR_OVERVIEW }, []);
   const tagSet = new Set(feed.tags || ['PR', 'NR', 'CR', 'WR']);
@@ -2228,7 +2363,7 @@ async function runGroupFeed(feed, ctx) {
         roundId,
         `A round could not be read: ${detail.name}`,
         `WCA Live would not return ${round ? `${shortEvent(round.eventId, round.eventName)} ${roundLabelOf(round)}` : `round ${roundId}`} (even in small parts), so PRs in it are not announced. ` +
-          `https://live.worldcubeassociation.org/competitions/${detail.id}/rounds/${roundId}`
+          `${roundUrl(detail.id, roundId)}`
       );
     }
     await checkSilence(feed, detail, trackedIds, resultsByRound);
@@ -2530,7 +2665,17 @@ async function runRecordsFeed(feed, ctx) {
   }
   if (!r.data || !r.data.recentRecords) throw new Error(`recentRecords failed: ${JSON.stringify(r.errors || r).slice(0, 200)}`);
 
-  const all = r.data.recentRecords;
+  const all = [...r.data.recentRecords];
+  try {
+    all.push(
+      ...(await newRecords((rec) => {
+        const iso = String(rec.country_iso2 || '??').toUpperCase();
+        return tags.has(rec.record_tag) && (!countries.size || worldwideTags.has(rec.record_tag) || countries.has(iso));
+      }))
+    );
+  } catch (e) {
+    console.warn(`[${feed.id}] could not read the WCA website's records (${e.message})`);
+  }
   const tagCounts = {};
   let newest = 0;
   for (const item of all) {
