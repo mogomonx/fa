@@ -1,0 +1,205 @@
+// Temporary FTO first-weekend page. Delete fto.html, this file and the home.html card afterwards.
+// Reads public data straight from the browser: the WCA website (new live system) and WCA Live (old).
+const WCA = 'https://www.worldcubeassociation.org/api';
+const OLD = 'https://live.worldcubeassociation.org/api';
+const DAYS = ['2027-01-02', '2027-01-03'];
+const POLL_MS = 90000;
+const HOUR = 3600000;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const regions = new Intl.DisplayNames(['en'], { type: 'region' });
+const country = (c) => { try { return c && !c.startsWith('X') ? regions.of(c) : ''; } catch { return ''; } };
+const clock = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const time = (v) => {
+  if (v === -1) return 'DNF';
+  if (v === -2) return 'DNS';
+  if (!(v > 0)) return '';
+  const m = Math.floor(v / 6000);
+  const s = ((v % 6000) / 100).toFixed(2);
+  return m ? `${m}:${s.padStart(5, '0')}` : s;
+};
+
+let comps = [];
+let oldIds = null;
+const open = new Set();
+
+async function json(url, options) {
+  for (let i = 0; ; i++) {
+    const res = await fetch(url, options);
+    if (res.ok) return res.json();
+    if (res.status !== 429 || i >= 3) throw new Error(`HTTP ${res.status}`);
+    await sleep(3000 * (i + 1));
+  }
+}
+const gql = (query) => json(OLD, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) })
+  .then((r) => { if (!r.data) throw new Error('WCA Live query failed'); return r.data; });
+
+async function pool(items, size, fn) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: size }, async () => {
+    while (queue.length) await fn(queue.shift());
+  }));
+}
+
+async function listCompetitions() {
+  const all = new Map();
+  for (let page = 1; page <= 30; page++) {
+    const batch = await json(`${WCA}/v0/competitions?event_ids[]=fto&ongoing_and_future=${DAYS[0]}&end=2027-01-08&per_page=100&page=${page}`);
+    const before = all.size;
+    batch.forEach((c) => all.set(c.id, c));
+    if (!batch.length || all.size === before) break;
+  }
+  return [...all.values()].filter((c) => c.start_date <= DAYS[1] && !c.cancelled_at);
+}
+
+// The FTO rounds in a competition's schedule: [{ n, start, end, day }]
+function ftoRounds(schedule) {
+  const rounds = new Map();
+  for (const venue of schedule.venues || []) {
+    const localDay = new Intl.DateTimeFormat('en-CA', { timeZone: venue.timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const walk = (a) => {
+      const m = /^fto-r(\d+)/.exec(a.activityCode || '');
+      if (m) {
+        const start = Date.parse(a.startTime);
+        const end = Date.parse(a.endTime);
+        const old = rounds.get(+m[1]);
+        rounds.set(+m[1], { n: +m[1], start: Math.min(start, old?.start ?? start), end: Math.max(end, old?.end ?? end), day: localDay.format(Math.min(start, old?.start ?? start)) });
+      }
+      (a.childActivities || []).forEach(walk);
+    };
+    (venue.rooms || []).forEach((room) => (room.activities || []).forEach(walk));
+  }
+  return [...rounds.values()].sort((a, b) => a.n - b.n);
+}
+
+async function loadSchedule(c) {
+  const key = `fto-schedule-${c.id}`;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (saved && Date.now() - saved.at < 3 * HOUR) { c.rounds = saved.rounds; return; }
+  } catch {}
+  try {
+    c.rounds = ftoRounds(await json(`${WCA}/v0/competitions/${c.id}/schedule`));
+    try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), rounds: c.rounds })); } catch {}
+  } catch (e) {
+    c.rounds = [];
+    c.unknown = true;
+  }
+}
+
+async function newResults(c, r) {
+  const data = await json(`${WCA}/v1/competitions/${c.id}/live/rounds/fto-r${r.n}`);
+  const people = new Map((data.competitors || []).map((p) => [p.id, p]));
+  const rows = (data.results || []).map((x) => {
+    const p = people.get(x.registration_id) || {};
+    return { key: p.wca_id || `${c.id}:${p.id}`, name: p.name || '?', iso: p.country_iso2, best: x.best, average: x.average, pos: x.global_pos, solves: [...(x.attempts || [])].sort((a, b) => a.attempt_number - b.attempt_number).map((a) => a.value) };
+  });
+  r.complete = rows.length > 0 && data.completed_competitors >= rows.length;
+  return rows;
+}
+
+async function oldResults(c, r) {
+  if (!oldIds) {
+    const d = await gql('{ competitions(from:"2026-12-28", limit:600) { id wcaId } }');
+    oldIds = new Map(d.competitions.map((x) => [x.wcaId, x.id]));
+  }
+  if (!oldIds.has(c.id)) return [];
+  if (!r.oldId) {
+    const d = await gql(`{ competition(id:"${oldIds.get(c.id)}") { competitionEvents { event { id } rounds { id number } } } }`);
+    r.oldId = d.competition.competitionEvents.find((e) => e.event.id === 'fto')?.rounds.find((x) => x.number === r.n)?.id;
+    if (!r.oldId) return [];
+  }
+  const d = await gql(`{ round(id:"${r.oldId}") { results { ranking best average attempts { result } person { wcaId name country { iso2 } } } } }`);
+  return d.round.results.map((x) => ({ key: x.person.wcaId || `${c.id}:${x.person.name}`, name: x.person.name, iso: x.person.country?.iso2, best: x.best, average: x.average, pos: x.ranking, solves: x.attempts.map((a) => a.result) }));
+}
+
+// Rounds that have started (15 minutes' grace) and may still change. A finished round is read once more, then left alone.
+const due = () => comps.flatMap((c) => (c.scoretaking_software === 'external' ? [] : c.rounds.filter((r) => !r.done && Date.now() > r.start - HOUR / 4).map((r) => [c, r])));
+
+async function poll() {
+  const list = due();
+  let failed = 0;
+  await pool(list, 3, async ([c, r]) => {
+    try {
+      r.rows = (await (c.scoretaking_software === 'internal' ? newResults(c, r) : oldResults(c, r))).filter((x) => x.solves.length);
+      r.done = (r.complete && Date.now() > r.end + HOUR / 2) || Date.now() > r.end + 4 * HOUR;
+    } catch { failed++; }
+  });
+  render();
+  if (list.length) $('status').textContent = `Results updated ${new Date().toLocaleTimeString()}${failed ? ` · ${failed} round(s) could not be read` : ''}`;
+}
+
+const byResult = (field) => (a, b) => a[field] - b[field];
+
+function board(title, field) {
+  const best = new Map();
+  for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
+    if (x[field] > 0 && !(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name });
+  }
+  const top = [...best.values()].sort(byResult(field)).slice(0, 20);
+  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b></td></tr>`).join('');
+  return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}</div>`;
+}
+
+function roundHtml(r) {
+  const rows = [...(r.rows || [])].sort((a, b) => (a.pos || 1e9) - (b.pos || 1e9));
+  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}</td><td><b>${time(x.average)}</b></td></tr>`).join('');
+  return `<h4>Round ${r.n} <small>${r.start ? clock(r.start) : ''}</small></h4>${rows.length ? `<table><tr><td></td><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>'}`;
+}
+
+function render() {
+  $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
+  const q = $('search').value.trim().toLowerCase();
+  const now = Date.now();
+  const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
+  $('comps').innerHTML = shown.map((c) => {
+    const first = c.rounds[0];
+    const state = !first ? 'time not published'
+      : c.rounds.some((r) => now >= r.start && now <= r.end) ? '<span class="live">● Live now</span>'
+      : now > c.rounds.at(-1).end ? 'Finished' : `${clock(c.rounds.find((r) => r.start > now).start)}`;
+    const note = c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results.</small></p>' : '';
+    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary><b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a></p></details>`;
+  }).join('') || '<p><small>Nothing matches.</small></p>';
+}
+
+let target = null;
+function tick() {
+  if (!target) return;
+  const left = Math.floor((target - Date.now()) / 1000);
+  if (left <= 0) { $('count').textContent = 'FTO is live'; return; }
+  const d = Math.floor(left / 86400);
+  const hms = [Math.floor(left / 3600) % 24, Math.floor(left / 60) % 60, left % 60].map((n) => String(n).padStart(2, '0')).join(':');
+  $('count').textContent = d ? `${d}d ${hms}` : hms;
+}
+
+$('comps').addEventListener('toggle', (e) => open[e.target.open ? 'add' : 'delete'](e.target.dataset.id), true);
+$('search').addEventListener('input', render);
+
+async function start() {
+  const all = await listCompetitions();
+  let n = 0;
+  await pool(all, 4, async (c) => {
+    await loadSchedule(c);
+    $('when').textContent = `Reading schedules… ${++n} of ${all.length}`;
+  });
+  // Only competitions with FTO on the weekend itself (local dates); unknown schedules stay listed.
+  comps = all.filter((c) => c.unknown || !c.rounds.length || c.rounds.some((r) => DAYS.includes(r.day)));
+  comps.sort((a, b) => (a.rounds[0]?.start ?? Infinity) - (b.rounds[0]?.start ?? Infinity) || a.name.localeCompare(b.name));
+  const firsts = comps.filter((c) => c.rounds.length).sort((a, b) => a.rounds[0].start - b.rounds[0].start);
+  target = firsts[0]?.rounds[0].start;
+  $('when').textContent = firsts.length
+    ? `First round: ${firsts[0].name}, ${new Date(target).toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })} · ${comps.length} competitions`
+    : `${comps.length} competitions`;
+  if (!target) $('count').textContent = '';
+  tick();
+  setInterval(tick, 1000);
+  render();
+  for (;;) {
+    if (!document.hidden) await poll();
+    await sleep(POLL_MS);
+  }
+}
+
+start().catch((e) => { $('when').textContent = `Could not load the competitions (${e.message}). Refresh to try again.`; $('count').textContent = ''; });
