@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://www.worldcubeassociation.org https://live.worldcubeassociation.org; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<title>FTO weekend · Tile</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="home.css">
+<style>
+.fto{max-width:900px;margin:0 auto;padding:1.5rem 1rem}
+#count{font-size:clamp(2rem,8vw,4rem);font-weight:700;color:var(--accent);text-align:center}
+.sub{text-align:center;color:var(--text-dim)}
+.boards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}
+.fto table{width:100%;border-collapse:collapse}
+.fto td{padding:.25rem .35rem;border-bottom:1px solid var(--panel-border);vertical-align:top}
+.fto details{border:1px solid var(--panel-border);background:var(--panel);margin:.4rem 0;padding:.6rem .8rem}
+.fto summary{cursor:pointer}
+.fto input{width:100%;padding:.6rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border)}
+.live{color:var(--gold);font-weight:700}
+small{color:var(--text-dim)}
+</style>
+<script src="js/theme.js"></script>
+</head>
+<body class="hub">
+<header class="hub-header"><strong><a href="home.html">← Home</a></strong></header>
+<main class="fto">
+  <h1 class="sub">FTO's first weekend</h1>
+  <div id="count">…</div>
+  <p class="sub" id="when">Loading competitions…</p>
+  <p class="sub"><small id="status"></small></p>
+  <h2>Leaderboard <small>unofficial, all competitions</small></h2>
+  <div class="boards" id="boards"></div>
+  <h2>Competitions <small>2–3 January, times are yours</small></h2>
+  <input id="search" type="search" placeholder="Search competition, city, country or competitor">
+  <div id="comps"></div>
+</main>
+<script type="module" src="js/fto.js"></script>
+</body>
+</html>
