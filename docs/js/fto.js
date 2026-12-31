@@ -26,10 +26,12 @@ let oldIds = null;
 const open = new Set();
 
 async function json(url, options) {
+  // A busy server can refuse in a way the browser only reports as a network error, so both are retried.
   for (let i = 0; ; i++) {
-    const res = await fetch(url, options);
-    if (res.ok) return res.json();
-    if (res.status !== 429 || i >= 3) throw new Error(`HTTP ${res.status}`);
+    let res = null;
+    try { res = await fetch(url, { ...options, signal: AbortSignal.timeout(30000) }); } catch (e) { if (i >= 3) throw e; }
+    if (res?.ok) return res.json();
+    if (res && ((res.status !== 429 && res.status < 500) || i >= 3)) throw new Error(`HTTP ${res.status}`);
     await sleep(3000 * (i + 1));
   }
 }
@@ -156,7 +158,7 @@ function render() {
   const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
   $('comps').innerHTML = shown.map((c) => {
     const first = c.rounds[0];
-    const state = !first ? 'time not published'
+    const state = !first ? (c.unknown ? 'loading start time…' : 'time not published')
       : c.rounds.some((r) => now >= r.start && now <= r.end) ? '<span class="live">● Live now</span>'
       : now > c.rounds.at(-1).end ? 'Finished' : `${clock(c.rounds.find((r) => r.start > now).start)}`;
     const note = c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results.</small></p>' : '';
@@ -178,12 +180,34 @@ $('comps').addEventListener('toggle', (e) => open[e.target.open ? 'add' : 'delet
 $('search').addEventListener('input', render);
 
 async function start() {
-  const all = await listCompetitions();
+  // The list is kept in the browser, so a return visit shows it at once.
+  let all;
+  try {
+    all = await listCompetitions();
+    try { localStorage.setItem('fto-list', JSON.stringify(all.map(({ id, name, city, country_iso2, start_date, scoretaking_software }) => ({ id, name, city, country_iso2, start_date, scoretaking_software })))); } catch {}
+  } catch (e) {
+    all = JSON.parse(localStorage.getItem('fto-list') || 'null');
+    if (!all) throw e;
+  }
+  all.forEach((c) => { c.rounds = []; c.unknown = true; });
+  show(all);
+  setInterval(tick, 1000);
+  // Schedules fill in behind the list; Australian competitions first.
+  const queue = [...all].sort((a, b) => (b.country_iso2 === 'AU') - (a.country_iso2 === 'AU'));
   let n = 0;
-  await pool(all, 4, async (c) => {
+  await pool(queue, 3, async (c) => {
+    c.unknown = false;
     await loadSchedule(c);
-    $('when').textContent = `Reading schedules… ${++n} of ${all.length}`;
+    if (++n % 10 === 0 && n < all.length) show(all, `Reading start times… ${n} of ${all.length}`);
   });
+  show(all);
+  for (;;) {
+    if (!document.hidden) await poll();
+    await sleep(POLL_MS);
+  }
+}
+
+function show(all, progress) {
   // Only competitions with FTO on the weekend itself (local dates); unknown schedules stay listed.
   comps = all.filter((c) => c.unknown || !c.rounds.length || c.rounds.some((r) => DAYS.includes(r.day)));
   comps.sort((a, b) => (a.rounds[0]?.start ?? Infinity) - (b.rounds[0]?.start ?? Infinity) || a.name.localeCompare(b.name));
@@ -192,14 +216,10 @@ async function start() {
   $('when').textContent = firsts.length
     ? `First round: ${firsts[0].name}, ${new Date(target).toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })} · ${comps.length} competitions`
     : `${comps.length} competitions`;
-  if (!target) $('count').textContent = '';
+  if (progress) $('when').textContent = progress;
+  $('count').textContent = target ? $('count').textContent : '';
   tick();
-  setInterval(tick, 1000);
   render();
-  for (;;) {
-    if (!document.hidden) await poll();
-    await sleep(POLL_MS);
-  }
 }
 
 start().catch((e) => { $('when').textContent = `Could not load the competitions (${e.message}). Refresh to try again.`; $('count').textContent = ''; });
