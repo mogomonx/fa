@@ -629,19 +629,24 @@ async function loadFile(key) {
 // State, Australia and New Zealand pages: added after the first draw, so the page is not held up.
 async function addLiveResults(country) {
   const dateView = () => Boolean(store.timeTravelDate || store.timeFrame);
+  const line = document.getElementById('updated-at');
+  const before = line.textContent;
+  const say = (text) => { line.textContent = `${before} · Live results: ${text}`; };
   try {
+    say('loading…');
     const live = await import('./live-au.js');
     const rows = await live.liveRows(country);
-    if (!rows.length || dateView()) return;
+    if (dateView()) return say('off in date views');
     await ensureData(['fullRankings']); // places are only right with everyone loaded
-    const next = live.overlayLive(store.live.rankings, rows);
-    if (!next || dateView()) return;
+    const next = rows.length ? live.overlayLive(store.live.rankings, rows) : null;
+    if (!next) return say(`${live.report}, no changes`);
     store.rankings = next;
     store.live.rankings = next;
     refreshAll();
-    document.getElementById('updated-at').textContent += ' · Includes live results.';
+    say(`${live.report}, rankings updated`);
   } catch (err) {
     console.warn('Live results unavailable:', err);
+    say(`failed (${err.message})`);
   }
 }
 
