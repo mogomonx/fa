@@ -626,6 +626,25 @@ async function loadFile(key) {
   console.info(`Fetched ${FILES[key]} in ${Math.round(performance.now() - t0)} ms`);
 }
 
+// State, Australia and New Zealand pages: added after the first draw, so the page is not held up.
+async function addLiveResults(country) {
+  const dateView = () => Boolean(store.timeTravelDate || store.timeFrame);
+  try {
+    const live = await import('./live-au.js');
+    const rows = await live.liveRows(country);
+    if (!rows.length || dateView()) return;
+    await ensureData(['fullRankings']); // places are only right with everyone loaded
+    const next = live.overlayLive(store.live.rankings, rows);
+    if (!next || dateView()) return;
+    store.rankings = next;
+    store.live.rankings = next;
+    refreshAll();
+    document.getElementById('updated-at').textContent += ' · Includes live results.';
+  } catch (err) {
+    console.warn('Live results unavailable:', err);
+  }
+}
+
 // The name search on a prepared country page: fetch everyone once it is clicked into.
 function searchEveryone() {
   const input = document.getElementById('profile-search');
@@ -750,6 +769,9 @@ async function loadData() {
   if (!isCountry) restoreTimeTravel(refreshAll);
 
   if (store.personal) enterPersonalMode();
+
+  const liveCountry = isState ? (LIST_ID.toLowerCase().startsWith('state-nz') ? 'NZ' : 'AU') : source.list?.country;
+  if ((isState || isCountry) && (liveCountry === 'AU' || liveCountry === 'NZ')) addLiveResults(liveCountry);
 
   // List lifecycle: tell the database an owner/member opened this list (once a day per browser).
   import('./list-activity.js').then((m) => m.recordListOpen(source)).catch(() => {});
