@@ -22,9 +22,10 @@ export function markList(before, after, value, higherIsBetter, liveIds, format, 
     const old = oldRow.get(row.wcaId);
     const move = old ? oldPlace.get(row.wcaId) - newPlace.get(row.wcaId) : 0;
     const isNew = liveIds.has(row.wcaId);
-    if (!move && !isNew) continue;
-    const changed = old && value(old) !== value(row);
-    row.live = { title, isNew, move, was: isNew && changed ? format(old) : null };
+    // Also marks people who did not compete: their score or total can change because of others.
+    const changed = Boolean(old) && format(old) !== format(row);
+    if (!move && !isNew && !changed) continue;
+    row.live = { title, isNew, move, was: changed ? format(old) : null };
   }
 }
 
