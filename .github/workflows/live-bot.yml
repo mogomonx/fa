@@ -79,8 +79,8 @@ jobs:
       - name: Restore the official bests
         uses: actions/cache@v4
         with:
-          path: .cache/official.json
-          key: official-bests-${{ steps.cachekey.outputs.bucket }}
+          path: .cache
+          key: live-cache-${{ steps.cachekey.outputs.bucket }}
 
       - name: Check WCA Live and post to Discord
         env:
