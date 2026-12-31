@@ -1840,10 +1840,25 @@ async function runWeekendOverview(feed, ctx, force) {
     }
   }
 
+  // Loaded before the "nobody competed" check: the upcoming list is posted even after a weekend without the group.
+  const yesterday = addDays(now.date, -1);
+  const afterDate = yesterday > sunday ? yesterday : sunday;
+  let upcoming = null;
+  if (cfg.upcomingUrl) {
+    try {
+      const data = await loadUpcoming(cfg.upcomingUrl);
+      if (data.skipped) console.warn(`[${feed.id}] upcoming.json says this list is skipped (too many members)`);
+      else upcoming = upcomingEmbed(feed, data, afterDate, cfg.upcomingCount || 5);
+    } catch (e) {
+      console.warn(`[${feed.id}] could not read the upcoming competitions (${e.message}); the overview goes without them`);
+    }
+  } else {
+    console.log(`[${feed.id}] no weekendOverview.upcomingUrl in live-feeds.json: the overview goes without upcoming competitions`);
+  }
   if (!embeds.length) {
-    console.log(`[${feed.id}] weekend overview: no ${group} member competed, nothing to post`);
+    console.log(`[${feed.id}] weekend overview: no ${group} member competed, posting only the movers and upcoming competitions`);
     await savePings([row]);
-    if (movers && movers.embed) await deliver(ctx, { embeds: [movers.embed], ping: false }, []);
+    for (const embed of [movers && movers.embed, upcoming].filter(Boolean)) await deliver(ctx, { embeds: [embed], ping: false }, []);
     return;
   }
 
@@ -1863,18 +1878,6 @@ async function runWeekendOverview(feed, ctx, force) {
   }
   embeds.unshift({ color, title: `Weekend overview · ${dateRange(friday, sunday)}`, description: headerText.slice(0, 4000) });
 
-  let upcoming = null;
-  if (cfg.upcomingUrl) {
-    try {
-      const data = await loadUpcoming(cfg.upcomingUrl);
-      if (data.skipped) console.warn(`[${feed.id}] upcoming.json says this list is skipped (too many members)`);
-      else upcoming = upcomingEmbed(feed, data, sunday, cfg.upcomingCount || 5);
-    } catch (e) {
-      console.warn(`[${feed.id}] could not read the upcoming competitions (${e.message}); the overview goes without them`);
-    }
-  } else {
-    console.log(`[${feed.id}] no weekendOverview.upcomingUrl in live-feeds.json: the overview goes without upcoming competitions`);
-  }
   if (movers && movers.embed) embeds.push(movers.embed);
   if (upcoming) embeds.push(upcoming);
 
