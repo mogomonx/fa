@@ -8,10 +8,20 @@ const KEEP_MS = 10 * 60000;
 const DAY = 86400000;
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+// What the last read found, shown on the page so a missing result can be traced.
+export let report = '';
+
 async function json(url, options) {
-  const res = await fetch(url, { ...options, signal: AbortSignal.timeout(30000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  for (let i = 0; ; i++) {
+    try {
+      const res = await fetch(url, { ...options, signal: AbortSignal.timeout(30000) });
+      if (res.ok) return await res.json();
+      throw new Error(`HTTP ${res.status} from ${new URL(url).pathname}`);
+    } catch (e) {
+      if (i >= 2 || /HTTP 40[34]/.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+    }
+  }
 }
 const gql = async (query) => {
   const r = await json(OLD, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) });
@@ -58,7 +68,7 @@ export async function liveRows(country) {
   const key = `live-${country}`;
   try {
     const saved = JSON.parse(localStorage.getItem(key));
-    if (saved && Date.now() - saved.at < KEEP_MS) return saved.rows;
+    if (saved?.report && Date.now() - saved.at < KEEP_MS) { report = saved.report; return saved.rows; }
   } catch {}
   const today = day(Date.now() + DAY / 2);
   const from = day(Date.now() - 7 * DAY);
@@ -76,8 +86,9 @@ export async function liveRows(country) {
       }
     } catch (e) { failed.push(e.message); }
   }
+  report = `${comps.length} competitions, ${rows.length} results${failed.length ? `, ${failed.length} requests failed (${failed[0]})` : ''}`;
   if (failed.length) console.warn(`Live results incomplete: ${failed.length} request(s) failed (${failed[0]})`);
-  else { try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), rows })); } catch {} }
+  else { try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), rows, report })); } catch {} }
   return rows;
 }
 
