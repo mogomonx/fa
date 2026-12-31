@@ -7,7 +7,11 @@ import { esc } from './ui.js';
 
 // Places are "1 + the number strictly ahead", the same before and after.
 function places(list, value, higherIsBetter) {
-  return new Map(list.map((row) => [row.wcaId, 1 + list.filter((o) => (higherIsBetter ? value(o) > value(row) : value(o) < value(row))).length]));
+  // Sorted once, so this stays quick for a whole country.
+  const sorted = list.map(value).sort((a, b) => (higherIsBetter ? b - a : a - b));
+  const first = new Map();
+  sorted.forEach((v, i) => first.has(v) || first.set(v, i + 1));
+  return new Map(list.map((row) => [row.wcaId, first.get(value(row))]));
 }
 
 export function markList(before, after, value, higherIsBetter, liveIds, format, title) {
