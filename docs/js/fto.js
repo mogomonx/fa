@@ -145,6 +145,30 @@ function board(title, field) {
   return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}</div>`;
 }
 
+// Who is registered for FTO, read only when a competition is opened.
+async function loadEntrants(c) {
+  if (c.entrants !== undefined) return;
+  c.entrants = null;
+  try {
+    const w = await json(`${WCA}/v0/competitions/${c.id}/wcif/public`);
+    c.entrants = (w.persons || [])
+      .filter((p) => p.registration?.status === 'accepted' && p.registration.eventIds?.includes('fto'))
+      .map((p) => p.name)
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    c.entrants = false;
+  }
+  render();
+}
+
+function entrantsHtml(c) {
+  const list = c.entrants;
+  if (list === undefined || list === null) return '<p><small>Loading competitors…</small></p>';
+  if (list === false) return '<p><small>Could not load the competitors. Refresh to try again.</small></p>';
+  if (!list.length) return '<p><small>The WCA website has no FTO registrations for this competition.</small></p>';
+  return `<h4>Registered for FTO (${list.length})</h4><p>${list.map(esc).join(' · ')}</p>`;
+}
+
 function roundHtml(r) {
   const rows = [...(r.rows || [])].sort((a, b) => (a.pos || 1e9) - (b.pos || 1e9));
   const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}</td><td><b>${time(x.average)}</b></td></tr>`).join('');
@@ -155,14 +179,16 @@ function render() {
   $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
   const q = $('search').value.trim().toLowerCase();
   const now = Date.now();
-  const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
+  const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
   $('comps').innerHTML = shown.map((c) => {
     const first = c.rounds[0];
     const state = !first ? (c.unknown ? 'loading start time…' : 'time not published')
       : c.rounds.some((r) => now >= r.start && now <= r.end) ? '<span class="live">● Live now</span>'
       : now > c.rounds.at(-1).end ? 'Finished' : `${clock(c.rounds.find((r) => r.start > now).start)}`;
-    const note = c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results.</small></p>' : '';
-    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary><b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a></p></details>`;
+    const cubing = /^https?:\/\/(www\.)?cubing\.com\//.test(c.website || '') ? c.website : null;
+    const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Live results and competitors on cubing.com</a></p>`
+      : c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results here.</small></p>' : '';
+    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary><b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a></p></details>`;
   }).join('') || '<p><small>Nothing matches.</small></p>';
 }
 
@@ -176,7 +202,12 @@ function tick() {
   $('count').textContent = d ? `${d}d ${hms}` : hms;
 }
 
-$('comps').addEventListener('toggle', (e) => open[e.target.open ? 'add' : 'delete'](e.target.dataset.id), true);
+$('comps').addEventListener('toggle', (e) => {
+  const { id } = e.target.dataset;
+  open[e.target.open ? 'add' : 'delete'](id);
+  const c = e.target.open && comps.find((x) => x.id === id);
+  if (c) loadEntrants(c);
+}, true);
 $('search').addEventListener('input', render);
 
 async function start() {
@@ -184,7 +215,7 @@ async function start() {
   let all;
   try {
     all = await listCompetitions();
-    try { localStorage.setItem('fto-list', JSON.stringify(all.map(({ id, name, city, country_iso2, start_date, scoretaking_software }) => ({ id, name, city, country_iso2, start_date, scoretaking_software })))); } catch {}
+    try { localStorage.setItem('fto-list', JSON.stringify(all.map(({ id, name, city, country_iso2, start_date, scoretaking_software, website }) => ({ id, name, city, country_iso2, start_date, scoretaking_software, website })))); } catch {}
   } catch (e) {
     all = JSON.parse(localStorage.getItem('fto-list') || 'null');
     if (!all) throw e;
