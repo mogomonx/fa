@@ -272,7 +272,18 @@ function ensureCountryEntries() {
         live = store.live.rankings;
         return m.loadCountryEntries({ country: source.list.country, events: live.events || [], people: live.people || [] });
       })
-      .then((entries) => {
+      .then(async (loaded) => {
+        let entries = loaded;
+        const code = source.list.country;
+        if (code === 'AU' || code === 'NZ') {
+          try {
+            const au = await import('./live-au.js');
+            await au.liveRows(code);
+            entries = loaded.concat(au.newEntries(loaded, au.entries, live.people || []));
+          } catch (err) {
+            console.warn('Live results unavailable:', err);
+          }
+        }
         store.fullResults = { entries };
         store.rolling = makeLazyRolling(() => store.fullResults.entries, live.people || [], live.events || []);
         populateRollingSelects();
@@ -637,6 +648,7 @@ async function addLiveResults(country) {
     const live = await import('./live-au.js');
     const rows = await live.liveRows(country);
     if (dateView()) return say('off in date views');
+    if (store.listKind !== 'country') await addLiveHistory(country); // country pages add theirs when loaded
     await ensureData(['fullRankings']); // places are only right with everyone loaded
     const next = rows.length ? live.overlayLive(store.live.rankings, rows) : null;
     if (!next) return say(`${live.report}, no changes`);
@@ -647,6 +659,40 @@ async function addLiveResults(country) {
   } catch (err) {
     console.warn('Live results unavailable:', err);
     say(`failed (${err.message})`);
+  }
+}
+
+// Adds live results to the results history and works the Misc tables out again.
+async function addLiveHistory(country) {
+  const dateView = () => Boolean(store.timeTravelDate || store.timeFrame);
+  try {
+    const au = await import('./live-au.js');
+    await au.liveRows(country);
+    const mine = new Set((store.live.rankings?.people || []).map((p) => p.wcaId));
+    if (!au.entries.some((e) => mine.has(e.wcaId))) return;
+    // One at a time: a list that lacks one of these files still gets the others.
+    for (const need of ['fullResults', 'historical', 'streaks', 'individual']) {
+      await ensureData([need]).catch((err) => console.warn(`Live results: no ${need} here`, err));
+    }
+    const history = store.fullResults?.entries;
+    const { events = [], people = [] } = store.live.rankings;
+    const added = history ? au.newEntries(history, au.entries, people) : [];
+    if (!added.length || dateView()) return;
+    const all = history.concat(added);
+    const m = await import('./timetravel/compute.js');
+    const dated = all.filter((e) => e.date);
+    const snapshot = m.buildPeopleSnapshot(events, people, dated);
+    store.fullResults = { entries: all };
+    if (store.historical) store.historical = store.live.historical = m.computeHistoricalSnapshot(events, dated, snapshot, null);
+    if (store.streaks) {
+      // The round-by-round Event Streaks are not rebuilt; they keep their official figures.
+      const byEvent = store.streaks.byEvent;
+      store.streaks = store.live.streaks = { ...m.computeStreaksSnapshot(events, dated, snapshot, null), byEvent };
+    }
+    if (store.individual) store.individual = store.live.individual = m.computeIndividualSnapshot(events, dated, snapshot);
+    refreshAll();
+  } catch (err) {
+    console.warn('Live results unavailable for Misc:', err);
   }
 }
 
@@ -777,6 +823,7 @@ async function loadData() {
 
   const liveCountry = isState ? (LIST_ID.toLowerCase().startsWith('state-nz') ? 'NZ' : 'AU') : source.list?.country;
   if ((isState || isCountry) && (liveCountry === 'AU' || liveCountry === 'NZ')) addLiveResults(liveCountry);
+  else if (!isState && !isCountry) addLiveHistory('AU'); // group lists: Misc only, their rankings have their own overlay
 
   // List lifecycle: tell the database an owner/member opened this list (once a day per browser).
   import('./list-activity.js').then((m) => m.recordListOpen(source)).catch(() => {});
