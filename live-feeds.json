@@ -21,6 +21,7 @@
       "tags": ["NR", "CR", "WR"],
       "worldwideTags": ["WR"],
       "labels": { "CR": "OCR" },
+      "mute": { "events": ["fto"], "until": "2027-01-05T00:00:00+10:00" },
       "mentionRoleId": "1223813114667995277",
       "maxAgeMinutes": 180,
       "maxPostsPerRun": 40,
