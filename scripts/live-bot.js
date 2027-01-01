@@ -2692,6 +2692,12 @@ async function runRecordsFeed(feed, ctx) {
     const person = item.result && item.result.person;
     if (!person || !tags.has(item.tag)) return false;
     if (item.attemptResult <= 0) return false;
+    // "mute": { "events": ["fto"], "until": "<time>" } in the feed leaves those events out until then.
+    if (feed.mute && Date.now() < Date.parse(feed.mute.until)) {
+      const round = item.result.round;
+      const event = round && round.competitionEvent && round.competitionEvent.event;
+      if (event && (feed.mute.events || []).includes(event.id)) return false;
+    }
     if (countries.size && !worldwideTags.has(item.tag)) {
       const iso = person.country && person.country.iso2 ? person.country.iso2.toUpperCase() : '??';
       if (!countries.has(iso)) {
