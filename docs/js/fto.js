@@ -1,5 +1,7 @@
 // Temporary FTO first-weekend page. Delete fto.html, this file and the home.html card afterwards.
 // Reads public data straight from the browser: the WCA website (new live system) and WCA Live (old).
+import { flagEmoji } from './format.js';
+
 const WCA = 'https://www.worldcubeassociation.org/api';
 const OLD = 'https://live.worldcubeassociation.org/api';
 const DAYS = ['2027-01-02', '2027-01-03'];
@@ -24,6 +26,35 @@ const time = (v) => {
 let comps = [];
 let oldIds = null;
 const open = new Set();
+let shownRows = 20;
+const continentOf = new Map(); // iso2 -> continent name
+const flag = (iso) => (iso && !iso.startsWith('X') ? `${flagEmoji(iso)} ` : '');
+// The filter's value is "", a continent name or a two-letter country code.
+const inFilter = (iso) => { const f = $('region').value; return !f || (f.length === 2 ? iso === f : continentOf.get(iso) === f); };
+
+async function loadContinents() {
+  try {
+    for (const c of await json(`${WCA}/v0/countries`)) {
+      const name = (c.continent_id || c.continentId || '').replace(/^_/, '').replace('Multiple Continents', '');
+      if (name) continentOf.set(c.iso2, name);
+    }
+  } catch { /* the country filter still works */ }
+}
+
+function fillRegions() {
+  const isos = new Set(comps.flatMap((c) => [c.country_iso2, ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.iso))]).filter((i) => country(i)));
+  const option = (value, label) => `<option value="${esc(value)}">${esc(label)}</option>`;
+  const continents = [...new Set([...isos].map((i) => continentOf.get(i)).filter(Boolean))].sort();
+  const html = option('', 'Everywhere')
+    + (continents.length ? `<optgroup label="Continents">${continents.map((c) => option(c, c)).join('')}</optgroup>` : '')
+    + `<optgroup label="Countries">${[...isos].sort((a, b) => country(a).localeCompare(country(b))).map((i) => option(i, `${flag(i)}${country(i)}`)).join('')}</optgroup>`;
+  const select = $('region');
+  if (select.dataset.html === html) return; // leave an open list alone
+  const value = select.value;
+  select.innerHTML = html;
+  select.value = value;
+  select.dataset.html = html;
+}
 
 async function json(url, options) {
   // A busy server can refuse in a way the browser only reports as a network error, so both are retried.
@@ -138,11 +169,12 @@ const byResult = (field) => (a, b) => a[field] - b[field];
 function board(title, field) {
   const best = new Map();
   for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
-    if (x[field] > 0 && !(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name });
+    if (x[field] > 0 && inFilter(x.iso) && !(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name });
   }
-  const top = [...best.values()].sort(byResult(field)).slice(0, 20);
-  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b></td></tr>`).join('');
-  return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}</div>`;
+  const all = [...best.values()].sort(byResult(field));
+  const top = all.slice(0, shownRows);
+  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b></td></tr>`).join('');
+  return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}${all.length > top.length ? `<p><button type="button" class="more">Show more (${all.length - top.length} left)</button></p>` : ''}</div>`;
 }
 
 // Who is registered for FTO, read only when a competition is opened.
@@ -153,8 +185,8 @@ async function loadEntrants(c) {
     const w = await json(`${WCA}/v0/competitions/${c.id}/wcif/public`);
     c.entrants = (w.persons || [])
       .filter((p) => p.registration?.status === 'accepted' && p.registration.eventIds?.includes('fto'))
-      .map((p) => p.name)
-      .sort((a, b) => a.localeCompare(b));
+      .map((p) => ({ name: p.name, iso: p.countryIso2 }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     c.entrants = false;
   }
@@ -166,20 +198,21 @@ function entrantsHtml(c) {
   if (list === undefined || list === null) return '<p><small>Loading competitors…</small></p>';
   if (list === false) return '<p><small>Could not load the competitors. Refresh to try again.</small></p>';
   if (!list.length) return '<p><small>The WCA website has no FTO registrations for this competition.</small></p>';
-  return `<h4>Registered for FTO (${list.length})</h4><p>${list.map(esc).join(' · ')}</p>`;
+  return `<h4>Registered for FTO (${list.length})</h4><p>${list.map((p) => `${flag(p.iso)}${esc(p.name)}`).join(' · ')}</p>`;
 }
 
 function roundHtml(r) {
   const rows = [...(r.rows || [])].sort((a, b) => (a.pos || 1e9) - (b.pos || 1e9));
-  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}</td><td><b>${time(x.average)}</b></td></tr>`).join('');
+  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}</td><td><b>${time(x.average)}</b></td></tr>`).join('');
   return `<h4>Round ${r.n} <small>${r.start ? clock(r.start) : ''}</small></h4>${rows.length ? `<table><tr><td></td><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>'}`;
 }
 
 function render() {
+  fillRegions();
   $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
   const q = $('search').value.trim().toLowerCase();
   const now = Date.now();
-  const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
+  const shown = comps.filter((c) => inFilter(c.country_iso2)).filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []).map((p) => p.name), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
   $('comps').innerHTML = shown.map((c) => {
     const first = c.rounds[0];
     const state = !first ? (c.unknown ? 'loading start time…' : 'time not published')
@@ -188,7 +221,7 @@ function render() {
     const cubing = /^https?:\/\/(www\.)?cubing\.com\//.test(c.website || '') ? c.website : null;
     const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Live results and competitors on cubing.com</a></p>`
       : c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results here.</small></p>' : '';
-    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary><b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a></p></details>`;
+    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a></p></details>`;
   }).join('') || '<p><small>Nothing matches.</small></p>';
 }
 
@@ -209,6 +242,12 @@ $('comps').addEventListener('toggle', (e) => {
   if (c) loadEntrants(c);
 }, true);
 $('search').addEventListener('input', render);
+$('region').addEventListener('change', () => { shownRows = 20; render(); });
+$('boards').addEventListener('click', (e) => {
+  if (!e.target.classList.contains('more')) return;
+  shownRows += 50;
+  render();
+});
 
 async function start() {
   // The list is kept in the browser, so a return visit shows it at once.
@@ -223,6 +262,7 @@ async function start() {
   all.forEach((c) => { c.rounds = []; c.unknown = true; });
   show(all);
   setInterval(tick, 1000);
+  loadContinents().then(render);
   // Schedules fill in behind the list; Australian competitions first.
   const queue = [...all].sort((a, b) => (b.country_iso2 === 'AU') - (a.country_iso2 === 'AU'));
   let n = 0;
