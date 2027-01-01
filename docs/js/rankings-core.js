@@ -24,7 +24,7 @@ const BASE_EVENTS = [
   { id: '555bf', name: '5x5x5 Blindfolded', format: 'time' },
   { id: '333mbf', name: '3x3x3 Multi-Blind', format: 'mbld' },
 ];
-const FTO_FROM = '2027-01-02';
+const FTO_FROM = '2027-01-01';
 const FTO_EVENT = { id: 'fto', name: 'Face-Turning Octahedron', format: 'time' };
 
 export const SINGLE_ONLY_EVENTS = new Set(['333mbf']);
