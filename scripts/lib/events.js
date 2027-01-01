@@ -28,7 +28,7 @@ const BASE_EVENTS = [
 // the number of events) and add a tied rank to every Sum of Ranks. So it is only
 // included from the official date. To preview it earlier, change FTO_FROM.
 // (A rebuild on or after that date is needed; the weekly full run does it.)
-const FTO_FROM = '2027-01-02';
+const FTO_FROM = '2027-01-01';
 const FTO_EVENT = { id: 'fto', name: 'Face-Turning Octahedron', format: 'time' };
 const ftoActive = new Date().toISOString().slice(0, 10) >= FTO_FROM;
 
