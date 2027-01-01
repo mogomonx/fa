@@ -10,6 +10,19 @@ const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 // What the last read found, shown on the page so a missing result can be traced.
 export let report = '';
+// The same results as full history entries (the shape the Misc tables read).
+export let entries = [];
+let found = [];
+
+// One result: kept as a history entry, and as ranking rows through add().
+function keep(comp, eventId, number, last, wcaId, name, best, average, solves, pos) {
+  if (!wcaId || !(solves || []).length) return;
+  found.push({
+    wcaId, name, eventId, competitionId: comp.id, competitionName: comp.name, date: comp.start_date,
+    round: number === last ? 'f' : String(number), roundName: number === last ? 'Final' : `Round ${number}`, roundRank: null,
+    pos: pos ?? null, single: best, average, attempts: solves,
+  });
+}
 
 async function json(url, options) {
   for (let i = 0; ; i++) {
@@ -47,19 +60,27 @@ function add(rows, wcaId, eventId, resultId, best, average) {
 
 async function newSystem(comp, rows, failed) {
   const w = await json(`${WCA}/v0/competitions/${comp.id}/wcif/public`);
-  const jobs = (w.events || []).flatMap((e) => (e.rounds || []).map((round) => async () => {
+  const jobs = (w.events || []).flatMap((e) => (e.rounds || []).map((round, i) => async () => {
     const data = await json(`${WCA}/v1/competitions/${comp.id}/live/rounds/${round.id}`);
-    const ids = new Map((data.competitors || []).map((p) => [p.id, p.wca_id]));
-    for (const x of data.results || []) add(rows, ids.get(x.registration_id), e.id, `${comp.id}:${round.id}`, x.best, x.average);
+    const people = new Map((data.competitors || []).map((p) => [p.id, p]));
+    for (const x of data.results || []) {
+      const p = people.get(x.registration_id) || {};
+      add(rows, p.wca_id, e.id, `${comp.id}:${round.id}`, x.best, x.average);
+      const solves = [...(x.attempts || [])].sort((a, b) => a.attempt_number - b.attempt_number).map((a) => a.value);
+      keep(comp, e.id, i + 1, e.rounds.length, p.wca_id, p.name, x.best, x.average, solves, x.global_pos);
+    }
   }));
   await pool(jobs, failed);
 }
 
-async function oldSystem(liveId, rows, failed) {
+async function oldSystem(comp, liveId, rows, failed) {
   const { competition } = await gql(`{ competition(id:"${liveId}") { competitionEvents { event { id } rounds { id } } } }`);
-  const jobs = competition.competitionEvents.flatMap((e) => e.rounds.map((round) => async () => {
-    const d = await gql(`{ round(id:"${round.id}") { results { best average person { wcaId } } } }`);
-    for (const x of d.round.results) add(rows, x.person.wcaId, e.event.id, `live:${round.id}`, x.best, x.average);
+  const jobs = competition.competitionEvents.flatMap((e) => e.rounds.map((round, i) => async () => {
+    const d = await gql(`{ round(id:"${round.id}") { results { ranking best average attempts { result } person { wcaId name } } } }`);
+    for (const x of d.round.results) {
+      add(rows, x.person.wcaId, e.event.id, `live:${round.id}`, x.best, x.average);
+      keep(comp, e.event.id, i + 1, e.rounds.length, x.person.wcaId, x.person.name, x.best, x.average, (x.attempts || []).map((a) => a.result), x.ranking);
+    }
   }));
   await pool(jobs, failed);
 }
@@ -68,7 +89,7 @@ export async function liveRows(country) {
   const key = `live-${country}`;
   try {
     const saved = JSON.parse(localStorage.getItem(key));
-    if (saved?.report && Date.now() - saved.at < KEEP_MS) { report = saved.report; return saved.rows; }
+    if (saved?.entries && Date.now() - saved.at < KEEP_MS) { report = saved.report; entries = saved.entries; return saved.rows; }
   } catch {}
   const today = day(Date.now() + DAY / 2);
   const from = day(Date.now() - 7 * DAY);
@@ -76,20 +97,30 @@ export async function liveRows(country) {
   const comps = list.filter((c) => c.start_date <= today && !c.cancelled_at);
   const rows = [];
   const failed = [];
+  found = [];
   let oldIds = null;
   for (const c of comps) {
     try {
       if (c.scoretaking_software === 'internal') await newSystem(c, rows, failed);
       else if (c.scoretaking_software === 'wca_live') {
         oldIds ||= new Map((await gql(`{ competitions(from:"${from}", limit:600) { id wcaId } }`)).competitions.map((x) => [x.wcaId, x.id]));
-        if (oldIds.has(c.id)) await oldSystem(oldIds.get(c.id), rows, failed);
+        if (oldIds.has(c.id)) await oldSystem(c, oldIds.get(c.id), rows, failed);
       }
     } catch (e) { failed.push(e.message); }
   }
   report = `${comps.length} competitions, ${rows.length} results${failed.length ? `, ${failed.length} requests failed (${failed[0]})` : ''}`;
+  entries = found;
   if (failed.length) console.warn(`Live results incomplete: ${failed.length} request(s) failed (${failed[0]})`);
-  else { try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), rows, report })); } catch {} }
+  else { try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), rows, report, entries })); } catch {} }
   return rows;
+}
+
+// Live results the history does not hold yet, for people on this page.
+export function newEntries(history, live, people) {
+  const ids = new Set(people.map((p) => p.wcaId));
+  const key = (e) => `${e.wcaId}|${e.eventId}|${e.competitionId}|${e.single}|${e.average}`;
+  const have = new Set(history.map(key));
+  return live.filter((e) => ids.has(e.wcaId) && !have.has(key(e)));
 }
 
 // Returns the rankings with live results laid over them, or null when nothing got better.
