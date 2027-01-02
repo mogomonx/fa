@@ -128,10 +128,10 @@ async function json(url, options) {
   // A busy server can refuse in a way the browser only reports as a network error, so both are retried.
   for (let i = 0; ; i++) {
     let res = null;
-    try { res = await fetch(url, { ...options, signal: AbortSignal.timeout(30000) }); } catch (e) { if (i >= 3) throw e; }
+    try { res = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) }); } catch (e) { if (i >= 2) throw e; }
     if (res?.ok) return res.json();
-    if (res && ((res.status !== 429 && res.status < 500) || i >= 3)) throw new Error(`HTTP ${res.status}`);
-    await sleep(3000 * (i + 1));
+    if (res && ((res.status !== 429 && res.status < 500) || i >= 2)) throw new Error(`HTTP ${res.status}`);
+    await sleep(1500 * (i + 1));
   }
 }
 const gql = (query) => json(OLD, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) })
@@ -179,7 +179,7 @@ async function loadSchedule(c) {
   const key = `fto-schedule-${c.id}`;
   try {
     const saved = JSON.parse(localStorage.getItem(key));
-    if (saved && Date.now() - saved.at < 3 * HOUR) { c.rounds = saved.rounds; return; }
+    if (saved && Date.now() - saved.at < 24 * HOUR) { c.rounds = saved.rounds; return; }
   } catch {}
   try {
     c.rounds = ftoRounds(await json(`${WCA}/v0/competitions/${c.id}/schedule`));
@@ -232,16 +232,37 @@ const due = () => comps.flatMap((c) => (c.scoretaking_software === 'external' &&
 async function poll() {
   const list = due();
   let failed = 0;
-  await pool(list, 3, async ([c, r]) => {
+  await pool(list, 4, async ([c, r]) => {
     try {
       r.rows = (await (cubingSlug(c) ? cubingResults(c, r) : c.scoretaking_software === 'internal' ? newResults(c, r) : oldResults(c, r))).filter((x) => x.solves.length);
       r.done = (r.complete && Date.now() > r.end + HOUR / 2) || Date.now() > r.end + 4 * HOUR;
     } catch { failed++; }
+    renderSoon();
   });
   render();
   await loadGenders();
   render();
+  try { localStorage.setItem('fto-snapshot', JSON.stringify(snapshot())); } catch {}
   if (list.length) $('status').textContent = `Results updated ${new Date().toLocaleTimeString()}${failed ? ` · ${failed} round(s) could not be read` : ''}`;
+}
+
+// Drawing is heavy, so while results stream in it happens at most once a second.
+let drawing = 0;
+const renderSoon = () => { drawing ||= setTimeout(() => { drawing = 0; render(); }, 1000); };
+
+const KEPT = ['id', 'name', 'city', 'country_iso2', 'start_date', 'scoretaking_software', 'website', 'rounds'];
+const snapshot = () => ({
+  at: Date.now(),
+  comps: comps.filter((c) => c.rounds.length).map((c) => Object.fromEntries(KEPT.map((k) => [k, c[k]]))),
+  genders: [...genders],
+});
+
+// Start times and results already read: from this browser, or else the optional docs/fto-data.json.
+async function savedData() {
+  const own = (() => { try { return JSON.parse(localStorage.getItem('fto-snapshot')); } catch { return null; } })();
+  let shared = null;
+  try { const res = await fetch('fto-data.json', { cache: 'no-cache' }); if (res.ok) shared = await res.json(); } catch {}
+  return (own?.at || 0) > (shared?.at || 0) ? own : shared;
 }
 
 const byResult = (field) => (a, b) => a[field] - b[field];
@@ -313,6 +334,14 @@ function roundHtml(c, r) {
   return `<h4>Round ${r.n} <small>${r.start ? clock(r.start) : ''}</small></h4>${rows.length ? `<table><tr><td></td><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>'}`;
 }
 
+// Filled in only for an open competition.
+function bodyHtml(c) {
+  const cubing = /^https?:\/\/(www\.)?cubing\.com\//.test(c.website || '') ? c.website : null;
+  const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Also on cubing.com</a></p>`
+    : c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results here.</small></p>' : '';
+  return `${note}${c.rounds.map((r) => roundHtml(c, r)).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a> · <a href="comp.html?id=${esc(c.id)}">Sum of Ranks and Kinch</a></p>`;
+}
+
 function render() {
   fillRegions();
   findFemaleRecords();
@@ -326,10 +355,7 @@ function render() {
     const state = !first ? (c.unknown ? 'loading start time…' : 'time not published')
       : c.rounds.some((r) => now >= r.start && now <= r.end) ? '<span class="live">● Live now</span>'
       : now > c.rounds.at(-1).end ? 'Finished' : `${clock(c.rounds.find((r) => r.start > now).start)}`;
-    const cubing = /^https?:\/\/(www\.)?cubing\.com\//.test(c.website || '') ? c.website : null;
-    const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Also on cubing.com</a></p>`
-      : c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results here.</small></p>' : '';
-    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map((r) => roundHtml(c, r)).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a> · <a href="comp.html?id=${esc(c.id)}">Sum of Ranks and Kinch</a></p></details>`;
+    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary><div class="body">${open.has(c.id) ? bodyHtml(c) : ''}</div></details>`;
   }).join('') || '<p><small>Nothing matches.</small></p>';
 }
 
@@ -347,7 +373,9 @@ $('comps').addEventListener('toggle', (e) => {
   const { id } = e.target.dataset;
   open[e.target.open ? 'add' : 'delete'](id);
   const c = e.target.open && comps.find((x) => x.id === id);
-  if (c) loadEntrants(c);
+  if (!c) return;
+  e.target.querySelector('.body').innerHTML = bodyHtml(c);
+  loadEntrants(c);
 }, true);
 $('search').addEventListener('input', render);
 $('gender').addEventListener('change', () => { shownRows = 20; render(); });
@@ -359,32 +387,51 @@ $('boards').addEventListener('click', (e) => {
 });
 
 async function start() {
-  // The list is kept in the browser, so a return visit shows it at once.
+  setInterval(tick, 1000);
+  loadContinents().then(renderSoon);
+  const saved = await savedData();
+  const known = new Map((saved?.comps || []).map((c) => [c.id, c]));
+  for (const [k, v] of saved?.genders || []) genders.set(k, v);
+  const prepare = (c) => Object.assign(c, { rounds: known.get(c.id)?.rounds || [], unknown: !known.has(c.id) });
+  if (known.size) show([...known.values()].map((c) => prepare({ ...c })));
+
   let all;
   try {
     all = await listCompetitions();
-    try { localStorage.setItem('fto-list', JSON.stringify(all.map(({ id, name, city, country_iso2, start_date, scoretaking_software, website }) => ({ id, name, city, country_iso2, start_date, scoretaking_software, website })))); } catch {}
   } catch (e) {
-    all = JSON.parse(localStorage.getItem('fto-list') || 'null');
-    if (!all) throw e;
+    if (!known.size) throw e;
+    all = [...known.values()];
   }
-  all.forEach((c) => { c.rounds = []; c.unknown = true; });
+  all = all.map(prepare);
   show(all);
-  setInterval(tick, 1000);
-  loadContinents().then(render);
-  // Schedules fill in behind the list; Australian competitions first.
-  const queue = [...all].sort((a, b) => (b.country_iso2 === 'AU') - (a.country_iso2 === 'AU'));
+
+  // Start times and results load side by side; Australian competitions first.
+  const queue = all.filter((c) => c.unknown).sort((a, b) => (b.country_iso2 === 'AU') - (a.country_iso2 === 'AU'));
+  const total = queue.length;
   let n = 0;
-  await pool(queue, 3, async (c) => {
+  let reading = total > 0;
+  pool(queue, 4, async (c) => {
     c.unknown = false;
     await loadSchedule(c);
-    if (++n % 10 === 0 && n < all.length) show(all, `Reading start times… ${n} of ${all.length}`);
-  });
-  show(all);
+    if (++n % 10 === 0) show(all, `Reading start times… ${n} of ${total}`);
+  }).then(() => { reading = false; show(all); });
   for (;;) {
     if (!document.hidden) await poll();
-    await sleep(POLL_MS);
+    await sleep(reading ? 3000 : POLL_MS);
   }
+}
+
+// Adding ?save to the address gives a button that downloads the snapshot, to upload as docs/fto-data.json.
+if (new URLSearchParams(location.search).has('save')) {
+  const button = document.createElement('button');
+  button.textContent = 'Download snapshot';
+  button.onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(snapshot())], { type: 'application/json' }));
+    a.download = 'fto-data.json';
+    a.click();
+  };
+  $('status').after(' ', button);
 }
 
 function show(all, progress) {
