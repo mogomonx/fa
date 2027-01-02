@@ -3,6 +3,8 @@ import { activeEvents, computeRankings } from './rankings-core.js';
 import { competitionEntries } from './live-au.js';
 import { flagEmoji, formatDate, kinchColor } from './format.js';
 import { eventIcon } from './icons.js';
+import { EXTRAS, bindExtras } from './comp-extras.js';
+import { mostImproved } from './comp-improved.js';
 
 const WCA = 'https://www.worldcubeassociation.org/api/v0/competitions';
 const $ = (id) => document.getElementById(id);
@@ -20,9 +22,12 @@ async function search(query) {
   $('matches').innerHTML = list.map(link).join('') || '<li>No competitions found.</li>';
 }
 
-const view = { board: 'sor', type: 'single', view: 'leaderboard' };
+const view = { board: 'records', type: 'single', view: 'leaderboard' };
 let built;
 let people;
+let comp;
+let compRows;
+let improved; // null until asked for, then 'loading', an error message or the result
 
 const colored = (score) => `<span style="color:${kinchColor(score)}">${score.toFixed(2)}</span>`;
 const MEDALS = { 1: 'rank-gold', 2: 'rank-silver', 3: 'rank-bronze' };
@@ -34,8 +39,50 @@ function cell(v) {
   return cls ? `<span class="${cls}">${v.rank}</span>` : v.rank;
 }
 
+async function loadImproved() {
+  improved = 'loading';
+  try {
+    improved = await mostImproved(comp, compRows, (done, total) => {
+      if (view.board === 'improved') $('board').innerHTML = `<p class="empty-note">Loading histories: ${done} of ${total}…</p>`;
+    });
+  } catch (e) {
+    improved = `Could not load (${e.message}). Click the tab again to retry.`;
+  }
+  if (view.board === 'improved') draw();
+}
+
+function drawImproved() {
+  if (improved === 'loading') return;
+  if (typeof improved === 'string' || !improved) {
+    $('board').innerHTML = `<p class="empty-note">${esc(improved || 'Loading…')}</p>`;
+    return;
+  }
+  const body = improved.list.map((r, i) => `<tr><td class="rank-cell">${r.first ? '—' : i + 1}</td><td class="name-cell"><a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(r.wcaId)}" target="_blank" rel="noopener">${esc(r.name)}</a>${r.first ? ' <small>first comp</small>' : ''}</td><td>${colored(r.before)}</td><td>${colored(r.after)}</td><td><strong>+${r.change.toFixed(2)}</strong></td></tr>`).join('');
+  const missed = improved.failed ? `<p class="empty-note">${improved.failed} competitor(s) could not be loaded.</p>` : '';
+  $('board').innerHTML = improved.list.length
+    ? `<p class="board-note">National Kinch before and after this competition, Australians only, against today's national records.</p><table><thead><tr><th>#</th><th class="name-header">Name</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>${body}</tbody></table>${missed}`
+    : `<p class="empty-note">No Australian competitors to compare.</p>${missed}`;
+}
+
 // The same two layouts as a list's All-Rounding tab.
 function draw() {
+  const isImproved = view.board === 'improved';
+  const tabled = view.board === 'sor' || view.board === 'kinch';
+  $('type-toggle').style.display = view.board === 'sor' || view.board === 'rankings' ? '' : 'none';
+  $('view-toggle').style.display = tabled ? '' : 'none';
+  if (isImproved) {
+    if (!improved || (typeof improved === 'string' && improved !== 'loading')) loadImproved();
+    drawImproved();
+    return;
+  }
+  if (EXTRAS[view.board]) {
+    const who = (id) => {
+      const p = people.get(id);
+      return `${p.countryIso2 ? flagEmoji(p.countryIso2) : ''} <a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(id)}" target="_blank" rel="noopener">${esc(p.name)}</a>`;
+    };
+    $('board').innerHTML = EXTRAS[view.board](built, who, view.board === 'h2h' ? people : view.type);
+    return;
+  }
   const kinch = view.board === 'kinch';
   const rows = kinch ? built.kinch.overall : built.sumOfRanks[view.type];
   const events = view.view === 'detailed' && rows.length ? built.events.filter((e) => e.id in rows[0].components) : [];
@@ -45,11 +92,12 @@ function draw() {
     const name = `<a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(row.wcaId)}" target="_blank" rel="noopener">${esc(p.name)}</a>`;
     return `<tr class="${i < 3 ? `rank-${i + 1}` : ''}"><td class="rank-cell">${i + 1}</td><td class="name-cell">${p.countryIso2 ? flagEmoji(p.countryIso2) : ''} ${name}</td>${events.map((e) => `<td>${cell(row.components[e.id])}</td>`).join('')}<td><strong>${kinch ? colored(row.score) : row.total}</strong></td></tr>`;
   }).join('');
-  $('type-toggle').style.display = kinch ? 'none' : '';
   $('board').innerHTML = rows.length
     ? `<table><thead><tr><th>#</th><th class="name-header">Name</th>${head}<th>${kinch ? 'Kinch' : 'Total'}</th></tr></thead><tbody>${body}</tbody></table>`
     : '<p class="empty-note">No results yet.</p>';
 }
+
+bindExtras($('board'), draw);
 
 for (const [id, key] of [['board-tabs', 'board'], ['type-toggle', 'type'], ['view-toggle', 'view']]) {
   const buttons = $(id).querySelectorAll('button');
@@ -63,7 +111,7 @@ for (const [id, key] of [['board-tabs', 'board'], ['type-toggle', 'type'], ['vie
 async function show(id) {
   $('form').hidden = true;
   $('status').textContent = 'Loading results…';
-  const comp = await json(`${WCA}/${encodeURIComponent(id)}`);
+  comp = await json(`${WCA}/${encodeURIComponent(id)}`);
   $('title').textContent = comp.name;
 
   let rows = (await json(`${WCA}/${encodeURIComponent(id)}/results`)).map((r) => ({
@@ -86,6 +134,7 @@ async function show(id) {
       if (r[type] > 0 && !(best[type] <= r[type])) best[type] = r[type];
     }
   }
+  compRows = rows;
   const held = new Set(rows.map((r) => r.eventId));
   built = computeRankings([...people.values()], activeEvents().filter((e) => held.has(e.id)));
 
