@@ -1,5 +1,5 @@
 import { store, state } from '../store.js';
-import { formatDate, daysAgo, flagEmoji, kinchColor, formatResultLike, roundLabelFallback, placementSuffix } from '../format.js';
+import { formatDate, daysAgo, flagEmoji, kinchColor, formatResultLike, roundLabelFallback, tidyRound, placementSuffix } from '../format.js';
 import { showPanel, populateEventSelect, renderTable, downloadCsv } from '../ui.js';
 import { individualColumns } from './events.js';
 import { liveMark } from '../live-overlay.js';
@@ -429,7 +429,7 @@ export function renderProfileResultsForEvent(wcaId, eventId, allEntries = store.
                 .map(
                   (r) => `
                 <tr>
-                  <td>${esc(r.roundName || roundLabelFallback(r.round))}</td>
+                  <td>${esc(tidyRound(r.roundName) || roundLabelFallback(r.round))}</td>
                   <td>${r.pos ? `${r.pos}${placementSuffix(r.pos)}` : '—'}</td>
                   <td>${formatResultLike(r.single, eventDef, false)}</td>
                   <td>${formatResultLike(r.average, eventDef, true)}</td>
