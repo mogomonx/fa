@@ -174,12 +174,12 @@ function rankMove(n) {
 }
 
 // Map("event|type" -> { world, continent, country, state }) of places climbed.
-function rankChanges(wcaId, ranks, mine) {
+function rankChanges(wcaId, ranks, mine, wcaPlaces) {
   const out = new Map();
   for (const event of store.beforeLive?.events || []) {
     for (const type of ['single', 'average']) {
       const key = `${event.id}|${type}`;
-      const old = (event[type] || []).find((r) => r.wcaId === wcaId)?.officialRanks;
+      const old = (event[type] || []).find((r) => r.wcaId === wcaId)?.officialRanks || wcaPlaces?.get(key);
       const now = ranks?.get(key);
       const change = {};
       for (const k of ['world', 'continent', 'country']) if (old?.[k] > 0 && now?.[k] > 0) change[k] = old[k] - now[k];
@@ -190,6 +190,35 @@ function rankChanges(wcaId, ranks, mine) {
     }
   }
   return out;
+}
+
+// The person's official ranks straight from the WCA (what their WCA profile shows).
+// Map("event|type" -> { best, world, continent, country }); empty if the WCA cannot be read.
+const wcaRecords = new Map();
+function officialFromWca(wcaId) {
+  if (!wcaRecords.has(wcaId)) {
+    wcaRecords.set(wcaId, fetch(`https://www.worldcubeassociation.org/api/v0/persons/${wcaId}`, { signal: AbortSignal.timeout(15000) })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        const out = new Map();
+        for (const [eventId, record] of Object.entries(data.personal_records || {})) {
+          for (const type of ['single', 'average']) {
+            const r = record[type];
+            if (r) out.set(`${eventId}|${type}`, { best: r.best, world: r.world_rank, continent: r.continent_rank, country: r.country_rank });
+          }
+        }
+        return out;
+      })
+      .catch((err) => {
+        console.warn('Could not read ranks from the WCA:', err);
+        wcaRecords.delete(wcaId);
+        return new Map();
+      }));
+  }
+  return wcaRecords.get(wcaId);
 }
 
 // Redraws the records table with SR (where the person's country has states) and live NR / CR / WR.
@@ -208,24 +237,35 @@ export function showLiveRanks(wcaId, personal, container) {
   );
   let ranks = null;
   let mine = null;
+  let wcaPlaces = null;
   const draw = () => {
     const table = container.querySelector('.records-table')?.closest('.table-wrap');
-    if (table && wanted === wcaId) table.outerHTML = recordsTableHtml(wcaId, personal, ranks, mine, rankChanges(wcaId, ranks, mine));
+    if (table && wanted === wcaId) table.outerHTML = recordsTableHtml(wcaId, personal, ranks, mine, rankChanges(wcaId, ranks, mine, wcaPlaces));
   };
-  // Also fills in official places the list's file does not have.
-  const result = import('../live-ranks.js')
-    .then((m) => m.liveRanks({ wcaId, country, rows, items }))
-    .then((found) => {
-      ranks = found;
-      draw();
-      return found;
-    })
-    .catch((err) => {
-      console.warn('Ranks unavailable:', err);
+  // WCA ranks go in first, then the places adjusted for this week's live results.
+  const result = officialFromWca(wcaId).then(async (wca) => {
+    wcaPlaces = wca;
+    ranks = new Map(wca);
+    draw();
+    try {
+      // A result the WCA does not hold yet has no official rank: it is counted in live-ranks.js.
+      const known = items.map((i) => {
+        const w = wca.get(`${i.eventId}|${i.type}`);
+        return { ...i, ranks: w?.best === i.value ? w : i.ranks };
+      });
+      if (rows.length || known.some((i) => !(i.ranks?.world > 0))) {
+        const m = await import('../live-ranks.js');
+        const live = await m.liveRanks({ wcaId, country, rows, items: known });
+        for (const [key, value] of live) if (value.world > 0) ranks.set(key, value);
+        draw();
+      }
+    } catch (err) {
+      console.warn('Live ranks unavailable:', err);
       container.querySelector('.records-table')?.closest('.table-wrap')
-        ?.insertAdjacentHTML('afterend', `<p class="board-note">Could not load rankings: ${esc(err.message)}</p>`);
-      return null;
-    });
+        ?.insertAdjacentHTML('afterend', `<p class="board-note">Could not update rankings with live results: ${esc(err.message)}</p>`);
+    }
+    return ranks;
+  });
   if (wantState) {
     findState(wcaId, country)
       .then((s) => {
