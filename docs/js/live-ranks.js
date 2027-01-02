@@ -82,8 +82,15 @@ export async function liveRanks({ wcaId, country, rows, items }, query = queryPa
         country: await count(`ranks_${kind}_by_country.parquet`, ` AND country_iso2 = '${country}'`),
       };
     }
+    // World and continent come only from official figures: live results are read for one country,
+    // so a count of who is ahead elsewhere would be badly wrong.
+    const official_ = ranks?.world > 0 || mine?.best === value_;
     const add = (k) => (base[k] > 0 ? base[k] + gained[k] : null);
-    out.set(`${eventId}|${type}`, { world: add('world'), continent: add('continent'), country: add('country') });
+    out.set(`${eventId}|${type}`, {
+      world: official_ ? base.world : null,
+      continent: official_ ? base.continent : null,
+      country: add('country'),
+    });
     } catch (err) {
       console.warn(`Live rank unavailable for ${eventId} ${type}:`, err);
     }
