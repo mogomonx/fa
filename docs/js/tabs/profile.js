@@ -256,7 +256,7 @@ export function showLiveRanks(wcaId, personal, container) {
       if (rows.length || known.some((i) => !(i.ranks?.world > 0))) {
         const m = await import('../live-ranks.js');
         const live = await m.liveRanks({ wcaId, country, rows, items: known });
-        for (const [key, value] of live) if (value.world > 0) ranks.set(key, value);
+        for (const [key, value] of live) if (value.world > 0 || value.country > 0) ranks.set(key, value);
         draw();
       }
     } catch (err) {
