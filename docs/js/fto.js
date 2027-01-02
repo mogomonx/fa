@@ -126,8 +126,9 @@ async function newResults(c, r) {
   const data = await json(`${WCA}/v1/competitions/${c.id}/live/rounds/fto-r${r.n}`);
   const people = new Map((data.competitors || []).map((p) => [p.id, p]));
   const rows = (data.results || []).map((x) => {
+    const at = Date.parse(x.last_attempt_entered_at || x.entered_at) || r.start;
     const p = people.get(x.registration_id) || {};
-    return { key: p.wca_id || `${c.id}:${p.id}`, name: p.name || '?', iso: p.country_iso2, best: x.best, average: x.average, pos: x.global_pos, solves: [...(x.attempts || [])].sort((a, b) => a.attempt_number - b.attempt_number).map((a) => a.value) };
+    return { at, key: p.wca_id || `${c.id}:${p.id}`, name: p.name || '?', iso: p.country_iso2, best: x.best, average: x.average, pos: x.global_pos, solves: [...(x.attempts || [])].sort((a, b) => a.attempt_number - b.attempt_number).map((a) => a.value) };
   });
   r.complete = rows.length > 0 && data.completed_competitors >= rows.length;
   return rows;
@@ -144,8 +145,8 @@ async function oldResults(c, r) {
     r.oldId = d.competition.competitionEvents.find((e) => e.event.id === 'fto')?.rounds.find((x) => x.number === r.n)?.id;
     if (!r.oldId) return [];
   }
-  const d = await gql(`{ round(id:"${r.oldId}") { results { ranking best average attempts { result } person { wcaId name country { iso2 } } } } }`);
-  return d.round.results.map((x) => ({ key: x.person.wcaId || `${c.id}:${x.person.name}`, name: x.person.name, iso: x.person.country?.iso2, best: x.best, average: x.average, pos: x.ranking, solves: x.attempts.map((a) => a.result) }));
+  const d = await gql(`{ round(id:"${r.oldId}") { results { enteredAt ranking best average attempts { result } person { wcaId name country { iso2 } } } } }`);
+  return d.round.results.map((x) => ({ at: Date.parse(x.enteredAt) || r.start, key: x.person.wcaId || `${c.id}:${x.person.name}`, name: x.person.name, iso: x.person.country?.iso2, best: x.best, average: x.average, pos: x.ranking, solves: x.attempts.map((a) => a.result) }));
 }
 
 // Rounds that have started (15 minutes' grace) and may still change. A finished round is read once more, then left alone.
@@ -166,14 +167,39 @@ async function poll() {
 
 const byResult = (field) => (a, b) => a[field] - b[field];
 
+// Each person's highest place so far, replaying results in the order they were entered. Only an
+// improvement can raise someone's place, so it is enough to look at the moment of each one.
+function peakPlaces(results, field) {
+  const values = [];
+  const current = new Map();
+  const peak = new Map();
+  const below = (v) => { let lo = 0; let hi = values.length; while (lo < hi) { const m = (lo + hi) >> 1; if (values[m] < v) lo = m + 1; else hi = m; } return lo; };
+  for (const x of [...results].sort((a, b) => a.at - b.at)) {
+    const old = current.get(x.key);
+    const v = x[field];
+    if (old <= v) continue;
+    if (old !== undefined) values.splice(below(old), 1);
+    const i = below(v);
+    values.splice(i, 0, v);
+    current.set(x.key, v);
+    peak.set(x.key, Math.min(peak.get(x.key) ?? Infinity, i + 1));
+  }
+  return peak;
+}
+
 function board(title, field) {
   const best = new Map();
+  const counted = [];
   for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
-    if (x[field] > 0 && inFilter(x.iso) && !(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name });
+    if (!(x[field] > 0 && inFilter(x.iso))) continue;
+    counted.push(x);
+    if (!(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name });
   }
   const all = [...best.values()].sort(byResult(field));
   const top = all.slice(0, shownRows);
-  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b></td></tr>`).join('');
+  const peaks = peakPlaces(counted, field);
+  const peakNote = (x) => (peaks.get(x.key) < all.findIndex((y) => y[field] === x[field]) + 1 ? `<br><small>best #${peaks.get(x.key)}</small>` : '');
+  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b>${peakNote(x)}</td></tr>`).join('');
   return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}${all.length > top.length ? `<p><button type="button" class="more">Show more (${all.length - top.length} left)</button></p>` : ''}</div>`;
 }
 
@@ -221,7 +247,7 @@ function render() {
     const cubing = /^https?:\/\/(www\.)?cubing\.com\//.test(c.website || '') ? c.website : null;
     const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Live results and competitors on cubing.com</a></p>`
       : c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results here.</small></p>' : '';
-    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a></p></details>`;
+    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a> · <a href="comp.html?id=${esc(c.id)}">Sum of Ranks and Kinch</a></p></details>`;
   }).join('') || '<p><small>Nothing matches.</small></p>';
 }
 
