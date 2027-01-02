@@ -1,6 +1,5 @@
 // Live results for state rankings and the Australia / New Zealand pages: every result at that
 // country's competitions from the last week, read straight from both live systems.
-import { overlayRankings } from './live-overlay.js';
 
 const WCA = 'https://www.worldcubeassociation.org/api';
 const OLD = 'https://live.worldcubeassociation.org/api';
@@ -16,7 +15,8 @@ let found = [];
 
 // One result: kept as a history entry, and as ranking rows through add().
 function keep(comp, eventId, number, last, wcaId, name, best, average, solves, pos) {
-  if (!wcaId || !(solves || []).length) return;
+  if (!(solves || []).length) return;
+  wcaId ||= `new:${name}`; // first-timers have no WCA ID yet
   found.push({
     wcaId, name, eventId, competitionId: comp.id, competitionName: comp.name, date: comp.start_date,
     round: number === last ? 'f' : String(number), roundName: number === last ? 'Final' : `Round ${number}`, roundRank: null,
@@ -115,6 +115,20 @@ export async function liveRows(country) {
   return rows;
 }
 
+// Every live result of one competition, for the competition page.
+export async function competitionEntries(comp) {
+  found = [];
+  const failed = [];
+  if (comp.scoretaking_software === 'internal') await newSystem(comp, [], failed);
+  else {
+    const from = day(Date.parse(comp.start_date) - DAY);
+    const list = (await gql(`{ competitions(from:"${from}", limit:600) { id wcaId } }`)).competitions;
+    const match = list.find((x) => x.wcaId === comp.id);
+    if (match) await oldSystem(comp, match.id, [], failed);
+  }
+  return { entries: found, failed: failed.length };
+}
+
 // Live results the history does not hold yet, for people on this page.
 export function newEntries(history, live, people) {
   const ids = new Set(people.map((p) => p.wcaId));
@@ -124,4 +138,5 @@ export function newEntries(history, live, people) {
 }
 
 // Returns the rankings with live results laid over them, or null when nothing got better.
-export const overlayLive = (rankings, rows) => overlayRankings(rankings, rows)?.rankings || null;
+// (Loaded when needed: it brings in the list page's code, which other pages must not run.)
+export const overlayLive = async (rankings, rows) => (await import('./live-overlay.js')).overlayRankings(rankings, rows)?.rankings || null;
