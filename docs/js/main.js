@@ -638,7 +638,7 @@ async function loadFile(key) {
   console.info(`Fetched ${FILES[key]} in ${Math.round(performance.now() - t0)} ms`);
 }
 
-// State, Australia and New Zealand pages: added after the first draw, so the page is not held up.
+// State, country and personal pages: added after the first draw, so the page is not held up.
 async function addLiveResults(country) {
   const dateView = () => Boolean(store.timeTravelDate || store.timeFrame);
   const line = document.getElementById('updated-at');
@@ -656,6 +656,7 @@ async function addLiveResults(country) {
     store.rankings = next;
     store.live.rankings = next;
     refreshAll();
+    if (store.personal) enterPersonalMode(); // draw the open profile again
     say(`${live.report}, rankings updated`);
   } catch (err) {
     console.warn('Live results unavailable:', err);
@@ -692,6 +693,7 @@ async function addLiveHistory(country) {
     }
     if (store.individual) store.individual = store.live.individual = m.computeIndividualSnapshot(events, dated, snapshot);
     refreshAll();
+    if (store.personal) enterPersonalMode();
   } catch (err) {
     console.warn('Live results unavailable for Misc:', err);
   }
@@ -823,7 +825,9 @@ async function loadData() {
   if (store.personal) enterPersonalMode();
 
   const liveCountry = isState ? (LIST_ID.toLowerCase().startsWith('state-nz') ? 'NZ' : 'AU') : source.list?.country;
-  if ((isState || isCountry) && (liveCountry === 'AU' || liveCountry === 'NZ')) addLiveResults(liveCountry);
+  if ((isState || isCountry) && liveCountry) addLiveResults(liveCountry);
+  // A personal profile follows the live results of that person's own country.
+  else if (store.personal) addLiveResults(store.rankings.people?.[0]?.countryIso2 || 'AU');
   else if (!isState && !isCountry) addLiveHistory('AU'); // group lists: Misc only, their rankings have their own overlay
 
   // List lifecycle: tell the database an owner/member opened this list (once a day per browser).
