@@ -67,37 +67,45 @@ async function loadGenders() {
   try { localStorage.setItem('fto-genders', JSON.stringify([...genders].filter(([k]) => isId(k)))); } catch {}
 }
 
-// Best female result of the weekend for the world, each continent and each country.
-let femaleBest = new Map();
-function findFemaleRecords() {
-  femaleBest = new Map();
+// Best result of the weekend for the world, each continent and each country: open, female and other.
+const PREFIX = { all: '', f: 'F', o: 'X' };
+const CONTINENT_CODE = { Africa: 'AfR', Asia: 'AsR', Europe: 'ER', 'North America': 'NAR', Oceania: 'OcR', 'South America': 'SAR' };
+let records = new Map(); // "group|single or average|area" -> { value, x, comp }
+let recordTab = 'all';
+
+function findRecords() {
+  records = new Map();
   for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
-    if (genderOf(c, x) !== 'f') continue;
-    for (const field of ['best', 'average']) {
-      if (!(x[field] > 0)) continue;
-      for (const area of ['World', continentOf.get(x.iso), x.iso]) {
-        const key = `${field}|${area}`;
-        if (area && !(femaleBest.get(key)?.value < x[field])) femaleBest.set(key, { value: x[field], x, comp: c.name });
+    const gender = genderOf(c, x);
+    for (const group of gender === 'f' || gender === 'o' ? ['all', gender] : ['all']) {
+      for (const field of ['best', 'average']) {
+        if (!(x[field] > 0)) continue;
+        for (const area of ['World', continentOf.get(x.iso), x.iso]) {
+          const key = `${group}|${field}|${area}`;
+          if (area && !(records.get(key)?.value < x[field])) records.set(key, { value: x[field], x, comp: c.name });
+        }
       }
     }
   }
 }
 
-// The widest female record this result holds, as a small label.
-function femaleTag(c, x, field) {
-  if (genderOf(c, x) !== 'f' || !(x[field] > 0)) return '';
-  const area = ['World', continentOf.get(x.iso), x.iso].find((a) => a && femaleBest.get(`${field}|${a}`)?.value === x[field]);
-  if (!area) return '';
-  return ` <small class="live">Female ${area === 'World' ? 'WR' : area === x.iso ? 'NR' : `${esc(area)} record`}</small>`;
+const code = (group, area) => PREFIX[group] + (area === 'World' ? 'WR' : CONTINENT_CODE[area] || 'NR');
+
+// The widest female (F…) or other (X…) record this result holds, as a small label.
+function recordTag(c, x, field) {
+  const group = genderOf(c, x);
+  if ((group !== 'f' && group !== 'o') || !(x[field] > 0)) return '';
+  const area = ['World', continentOf.get(x.iso), x.iso].find((a) => a && records.get(`${group}|${field}|${a}`)?.value === x[field]);
+  return area ? ` <small class="live">${code(group, area)}</small>` : '';
 }
 
-function femaleRecordsHtml() {
+function recordsHtml() {
   const f = $('region').value;
-  const areas = f ? [f] : ['World', ...new Set(continentOf.values())].sort((a, b) => (b === 'World') - (a === 'World') || a.localeCompare(b));
-  const cell = (rec) => (rec ? `<b>${time(rec.value)}</b><br><small>${flag(rec.x.iso)}${esc(rec.x.name)}</small>` : '');
-  const body = areas.map((a) => [a, femaleBest.get(`best|${a}`), femaleBest.get(`average|${a}`)]).filter(([, s, v]) => s || v)
-    .map(([a, s, v]) => `<tr><td>${esc(a.length === 2 ? country(a) : a)}</td><td>${cell(s)}</td><td>${cell(v)}</td></tr>`).join('');
-  return body ? `<table><tr><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No female results yet.</small>';
+  const areas = f ? [f] : ['World', ...Object.keys(CONTINENT_CODE)];
+  const cell = (rec) => (rec ? `<b>${time(rec.value)}</b> ${flag(rec.x.iso)}${esc(rec.x.name)}<br><small>${esc(rec.comp)}</small>` : '');
+  const body = areas.map((a) => [a, records.get(`${recordTab}|best|${a}`), records.get(`${recordTab}|average|${a}`)]).filter(([, s, v]) => s || v)
+    .map(([a, s, v]) => `<tr><td><b>${code(recordTab, a)}</b><br><small>${esc(a.length === 2 ? country(a) : a)}</small></td><td>${cell(s)}</td><td>${cell(v)}</td></tr>`).join('');
+  return body ? `<table><tr><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>';
 }
 
 async function loadContinents() {
@@ -300,7 +308,7 @@ function board(title, field) {
   const top = all.slice(0, shownRows);
   const peaks = peakPlaces(counted, field);
   const peakNote = (x) => (peaks.get(x.key) < all.findIndex((y) => y[field] === x[field]) + 1 ? `<br><small>best #${peaks.get(x.key)}</small>` : '');
-  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b>${femaleTag(x.at_comp, x, field)}${peakNote(x)}</td></tr>`).join('');
+  const body = top.map((x, i) => `<tr><td>${i + 1}${recordTag(x.at_comp, x, field)}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b>${peakNote(x)}</td></tr>`).join('');
   return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}${all.length > top.length ? `<p><button type="button" class="more">Show more (${all.length - top.length} left)</button></p>` : ''}</div>`;
 }
 
@@ -330,7 +338,7 @@ function entrantsHtml(c) {
 
 function roundHtml(c, r) {
   const rows = [...(r.rows || [])].sort((a, b) => (a.pos || 1e9) - (b.pos || 1e9));
-  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}${femaleTag(c, x, 'best')}</td><td><b>${time(x.average)}</b>${femaleTag(c, x, 'average')}</td></tr>`).join('');
+  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}${recordTag(c, x, 'best')}</td><td><b>${time(x.average)}</b>${recordTag(c, x, 'average')}</td></tr>`).join('');
   return `<h4>Round ${r.n} <small>${r.start ? clock(r.start) : ''}</small></h4>${rows.length ? `<table><tr><td></td><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>'}`;
 }
 
@@ -344,8 +352,8 @@ function bodyHtml(c) {
 
 function render() {
   fillRegions();
-  findFemaleRecords();
-  $('female').innerHTML = femaleRecordsHtml();
+  findRecords();
+  $('records').innerHTML = recordsHtml();
   $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
   const q = $('search').value.trim().toLowerCase();
   const now = Date.now();
@@ -378,6 +386,16 @@ $('comps').addEventListener('toggle', (e) => {
   loadEntrants(c);
 }, true);
 $('search').addEventListener('input', render);
+document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-tab]').forEach((o) => o.setAttribute('aria-pressed', o === b));
+  $('board-tab').hidden = b.dataset.tab !== 'board';
+  $('record-tab').hidden = b.dataset.tab !== 'records';
+}));
+document.querySelectorAll('[data-group]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-group]').forEach((o) => o.setAttribute('aria-pressed', o === b));
+  recordTab = b.dataset.group;
+  render();
+}));
 $('gender').addEventListener('change', () => { shownRows = 20; render(); });
 $('region').addEventListener('change', () => { shownRows = 20; render(); });
 $('boards').addEventListener('click', (e) => {
