@@ -6,7 +6,7 @@ import { populateEventSelect } from '../ui.js';
 import { ensureData } from '../data.js';
 import { loadPerson } from '../person-shards.js';
 import { makeLazyRolling } from '../rolling-core.js';
-import { recordsTableHtml, prAgeRowsHtml, renderProfileResultsForEvent, renderProfileRolling } from './profile.js';
+import { recordsTableHtml, prAgeRowsHtml, renderProfileResultsForEvent, renderProfileRolling, showLiveRanks, setupBestRanks } from './profile.js';
 
 const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -46,7 +46,16 @@ export async function renderCountryProfile(wcaId, country, stillWanted) {
   await ensureData(['fullRankings']); // official ranks for everyone, not just the top 250
   const person = store.people.get(wcaId);
   const name = person ? person.name : wcaId;
-  const all = await loadPerson(wcaId, name);
+  let all = await loadPerson(wcaId, name);
+  if (country === 'AU' || country === 'NZ') {
+    try {
+      const au = await import('../live-au.js');
+      await au.liveRows(country);
+      all = all.concat(au.newEntries(all, au.entries, [{ wcaId }]));
+    } catch (err) {
+      console.warn('Live results unavailable:', err);
+    }
+  }
   if (!stillWanted()) return;
 
   const { rankings } = store;
@@ -83,6 +92,7 @@ export async function renderCountryProfile(wcaId, country, stillWanted) {
 
     <div class="subtabs" id="profile-tabs" style="margin-top:1.5rem;">
       <button type="button" class="subtab-btn active" data-ptab="results">Full results</button>
+      <button type="button" class="subtab-btn" data-ptab="best">Best ranks</button>
       <button type="button" class="subtab-btn" data-ptab="ages">PR age</button>
       <button type="button" class="subtab-btn" data-ptab="rolling">Rolling averages</button>
     </div>
@@ -92,6 +102,8 @@ export async function renderCountryProfile(wcaId, country, stillWanted) {
         ? '<div class="panel-controls"><div class="event-picker" id="profile-results-event-select"></div></div><div id="profile-results-content"></div>'
         : '<p class="empty-note">No results to show.</p>'}
     </div>
+
+    <div class="profile-pane" id="profile-pane-best" hidden></div>
 
     <div class="profile-pane" id="profile-pane-ages" hidden>
       <p class="board-note">Their own current personal bests, oldest first.</p>
@@ -109,6 +121,9 @@ export async function renderCountryProfile(wcaId, country, stillWanted) {
       <div id="profile-rolling-content"></div>
     </div>
   `;
+
+  showLiveRanks(wcaId, true, container);
+  setupBestRanks(wcaId, container);
 
   const tabButtons = container.querySelectorAll('#profile-tabs .subtab-btn');
   tabButtons.forEach((btn) => {
