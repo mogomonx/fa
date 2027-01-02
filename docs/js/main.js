@@ -672,6 +672,7 @@ async function addLiveResults(countries, official = null, botRows = []) {
     const all = botRows.concat(rows);
     const next = all.length ? await live.overlayLive(official || store.live.rankings, all) : null;
     store.liveRows = all; // profiles use these for NR / CR / WR, which others can change
+    store.beforeLive = official || store.beforeLive || store.live.rankings; // for the rank changes
     if (!next) {
       (await import('./tabs/profile.js')).redrawProfile();
       return say(`${live.report}, no changes`);
