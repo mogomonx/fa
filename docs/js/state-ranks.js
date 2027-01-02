@@ -1,5 +1,4 @@
 // State ranks (SR) for profiles outside the state pages, and the profile's "Best ranks" pane.
-import { store } from './store.js';
 import { fetchPage } from './country-pages.js';
 import { peakRanks } from './peak-ranks.js';
 import { eventIcon } from './icons.js';
@@ -109,61 +108,83 @@ function nationalResults(country, eventId) {
   return loaded.get(key);
 }
 
-// This week's results, added to the table once they arrive.
-async function withLive(country, eventId, entries) {
-  if (country !== 'AU' && country !== 'NZ') return null;
-  const au = await import('./live-au.js');
-  await au.liveRows(country);
-  const ids = new Set(entries.map((e) => e.wcaId));
-  const added = au.entries.filter((e) => e.eventId === eventId && ids.has(e.wcaId));
-  return added.length ? entries.concat(added) : null;
+// Best-ever places, worked out by the daily build (scripts/build-best-ranks.py).
+async function bestEver(wcaId) {
+  if (!/^[0-9]{4}[A-Z]{4}[0-9]{2}$/.test(wcaId)) throw new Error('Bad WCA ID');
+  const { queryParquet } = await import('./db.js');
+  await queryParquet('SET enable_object_cache = true').catch(() => {});
+  return queryParquet(`SELECT * FROM best_ranks.parquet WHERE wca_id = '${wcaId}'`);
 }
 
-// Draws the "Best ranks" pane of a profile: one event at a time.
-export function mountBestRanks(pane, wcaId, country, events) {
+const SCOPES = ['country', 'continent', 'world'];
+
+// Draws the "Best ranks" pane of a profile. live: promise of this week's places (or null).
+export function mountBestRanks(pane, wcaId, country, events, live) {
   if (!events.length) {
     pane.innerHTML = '<p class="empty-note">No results yet.</p>';
     return;
   }
-  pane.innerHTML = `
-    <p class="board-note">The highest place ever held, worked out by competition date. State places use today’s state members.</p>
-    <div class="panel-controls"><select aria-label="Event">${events.map((e) => `<option value="${e.id}">${e.name}</option>`).join('')}</select></div>
-    <div class="best-ranks-table"></div>`;
-  const select = pane.querySelector('select');
-  const table = pane.querySelector('.best-ranks-table');
-  const draw = async () => {
-    const eventId = select.value;
-    table.innerHTML = '<p class="empty-note">Loading every result for this event…</p>';
+  pane.draw = async () => {
+    pane.innerHTML = '<p class="empty-note">Loading best ranks…</p>';
+    let rows;
     try {
-      let entries = await nationalResults(country, eventId);
-      let state = null;
-      const show = () => {
-        if (select.value !== eventId) return;
-        const until = [store.timeTravelDate, store.timeFrame?.end].filter(Boolean).sort()[0] || null;
-        const members = state && new Set(state.rankings.people.map((p) => p.wcaId));
-        const scopes = [['National', entries]];
-        if (state) scopes.push([`${state.code} state`, entries.filter((e) => members.has(e.wcaId))]);
-        const rows = scopes.flatMap(([scope, list]) =>
-          ['single', 'average'].flatMap((type) => {
-            const r = peakRanks(list, eventId, type, until).get(wcaId);
-            return r ? [`<tr><td>${scope}</td><td>${type === 'single' ? 'Single' : 'Average'}</td><td>#${r.now}</td><td><strong>#${r.peak}</strong></td><td>${formatDate(r.date)}</td></tr>`] : [];
-          })
-        );
-        const name = events.find((e) => e.id === eventId).name;
-        table.innerHTML = rows.length
-          ? `<div class="scroll-table"><table><thead><tr><th>${eventIcon(eventId, name)}</th><th>Type</th><th>Now</th><th>Best ever</th><th>First reached</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
-          : '<p class="empty-note">No results to rank.</p>';
-      };
-      show(); // national places first; state and live rows fill in after
-      await Promise.all([
-        findState(wcaId, country).then((s) => { state = s; if (s) show(); }).catch((err) => console.warn('State unavailable:', err)),
-        withLive(country, eventId, entries).then((all) => { if (all) { entries = all; show(); } }).catch((err) => console.warn('Live results unavailable:', err)),
-      ]);
+      rows = await bestEver(wcaId);
     } catch (err) {
       console.warn('Best ranks unavailable:', err);
-      table.innerHTML = '<p class="empty-note">Could not load the results. Pick the event again to retry.</p>';
+      pane.innerHTML = '<p class="empty-note">Best ranks aren’t available yet. They appear after the next daily data build.</p>';
+      return;
+    }
+    const found = new Map(rows.map((r) => [`${r.event_id}|${r.type}`, r]));
+    const show = (now) => {
+      const cell = (id, type, scope) => {
+        const row = found.get(`${id}|${type}`);
+        let place = row?.[scope];
+        let when = place ? formatDate(row[`${scope}_date`]) : '';
+        const current = now?.get(`${id}|${type}`)?.[scope];
+        if (current > 0 && (!place || current < place)) [place, when] = [current, 'this week'];
+        return place ? `<td title="${when}"><strong>${place}</strong></td>` : '<td>—</td>';
+      };
+      const body = events
+        .map((e) => `<tr><td class="icon-cell">${eventIcon(e.id, e.name)}</td><td class="event-name-cell">${e.name}</td>${SCOPES.map((s) => cell(e.id, 'single', s)).join('')}${[...SCOPES].reverse().map((s) => cell(e.id, 'average', s)).join('')}</tr>`)
+        .join('');
+      pane.querySelector('.best-table').innerHTML = `<div class="table-wrap"><table class="records-table"><thead>
+        <tr><th colspan="2"></th><th class="grp" colspan="3">Single</th><th class="grp grp-avg" colspan="3">Average</th></tr>
+        <tr><th></th><th class="event-name-cell">Event</th><th>NR</th><th>CR</th><th>WR</th><th>WR</th><th>CR</th><th>NR</th></tr>
+      </thead><tbody>${body}</tbody></table></div>`;
+    };
+    pane.innerHTML = '<p class="board-note">The highest place ever held. Hover a number to see when it was first reached.</p><div class="best-table"></div><div class="best-state"></div>';
+    show(null);
+    live?.then(show);
+    mountStateBest(pane.querySelector('.best-state'), wcaId, country, events);
+  };
+}
+
+// Best-ever state place, one event at a time (it needs every result of the country).
+async function mountStateBest(box, wcaId, country, events) {
+  const state = await findState(wcaId, country).catch(() => null);
+  if (!state) return;
+  box.innerHTML = `<h3>Best ${state.code} state rank</h3>
+    <div class="panel-controls"><select aria-label="Event"><option value="">Pick an event</option>${events.map((e) => `<option value="${e.id}">${e.name}</option>`).join('')}</select></div>
+    <p class="best-state-out"></p>`;
+  const select = box.querySelector('select');
+  const out = box.querySelector('.best-state-out');
+  const members = new Set(state.rankings.people.map((p) => p.wcaId));
+  select.onchange = async () => {
+    const eventId = select.value;
+    if (!eventId) return;
+    out.textContent = 'Loading…';
+    try {
+      const entries = (await nationalResults(country, eventId)).filter((e) => members.has(e.wcaId));
+      if (select.value !== eventId) return;
+      out.textContent = ['single', 'average']
+        .flatMap((type) => {
+          const r = peakRanks(entries, eventId, type).get(wcaId);
+          return r ? [`${type === 'single' ? 'Single' : 'Average'}: #${r.peak} (${formatDate(r.date)})`] : [];
+        })
+        .join(' · ') || 'No results to rank.';
+    } catch (err) {
+      console.warn('State best rank unavailable:', err);
+      out.textContent = 'Could not load the results.';
     }
   };
-  select.addEventListener('change', draw);
-  pane.draw = draw;
 }
