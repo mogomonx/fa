@@ -85,7 +85,35 @@ async function oldSystem(comp, liveId, rows, failed) {
   await pool(jobs, failed);
 }
 
-export async function liveRows(country) {
+// Callers asking for the same country at once share one read; different countries take turns,
+// because the readers below collect into shared variables.
+let queue = Promise.resolve();
+const reading = new Map();
+export function liveRows(country) {
+  if (!reading.has(country)) {
+    const next = queue.then(() => readCountry(country)).finally(() => reading.delete(country));
+    queue = next.catch(() => {});
+    reading.set(country, next);
+  }
+  return reading.get(country);
+}
+
+// Several countries together (group lists with members from more than one).
+export async function liveFor(countries) {
+  const rows = [];
+  const all = [];
+  const reports = [];
+  for (const country of countries) {
+    rows.push(...(await liveRows(country)));
+    all.push(...entries);
+    reports.push(report);
+  }
+  entries = all;
+  report = reports.join('; ');
+  return rows;
+}
+
+async function readCountry(country) {
   const key = `live-${country}`;
   try {
     const saved = JSON.parse(localStorage.getItem(key));
