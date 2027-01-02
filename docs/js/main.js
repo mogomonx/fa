@@ -4,6 +4,7 @@ import { renderFaRecords, renderRecentActivity, setupProfileSearch } from './tab
 import { renderHomeMembers } from './tabs/home-members.js';
 import { renderSor, renderKinch } from './tabs/overall.js';
 import { renderEventTable, renderIndividual, renderTop100, renderHistory } from './tabs/events.js';
+import { tidyRounds } from './format.js';
 import { renderFarCounts, renderAge, renderStreaks, renderUpcoming, renderConsistency, renderPrCounting, prCountEvents } from './tabs/misc.js';
 import { renderPodiums, renderSubX, renderAttendance, renderWhatIf } from './tabs/more-stats.js';
 import { setupStatsList } from './tabs/stats-list.js';
@@ -172,7 +173,7 @@ async function fetchJson(file, required) {
       const t0 = performance.now();
       const json = await fetchPage(LIST_ID, file.replace(/\.json$/, ''));
       fileTimes.push({ file, from: 'R2', download_ms: Math.round(performance.now() - t0) });
-      return json;
+      return tidyRounds(json);
     } catch (e) {
       console.info(`${file} is not on R2 (${e.message}); using Supabase.`);
     }
@@ -192,7 +193,7 @@ async function fetchJson(file, required) {
         read_ms: Math.round(t2 - t1),
         parse_ms: Math.round(performance.now() - t2),
       });
-      return json;
+      return tidyRounds(json);
     }
   } catch (e) {
     // fall through
