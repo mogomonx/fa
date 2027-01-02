@@ -42,9 +42,35 @@ export function kinchColor(score) {
   return `rgb(${rgb.join(',')})`;
 }
 
+// The site only ever says Round 1, Round 2, Round 3 or Final. The WCA's cutoff ("combined") rounds
+// and semi finals are renamed here; the last round of an event is always coded as a final.
+const ROUND_BY_CODE = { 0: 'Round 1', h: 'Round 1', d: 'Round 1', 1: 'Round 1', e: 'Round 2', 2: 'Round 2', g: 'Round 3', 3: 'Round 3', c: 'Final', f: 'Final', b: 'Final' };
+
+export function tidyRound(name) {
+  if (!name) return name;
+  if (/semi|third round/i.test(name)) return 'Round 3';
+  if (/final|^combined round$/i.test(name)) return 'Final';
+  if (/second round/i.test(name)) return 'Round 2';
+  if (/first round|qualification/i.test(name)) return 'Round 1';
+  return name;
+}
+
+// Tidies every round name inside a loaded results file (round codes such as "f" are left alone).
+export function tidyRounds(data) {
+  if (!data || typeof data !== 'object') return data;
+  for (const key of Object.keys(data)) {
+    const value = data[key];
+    if (typeof value === 'object') tidyRounds(value);
+    else if (typeof value !== 'string' || value.length < 2) continue;
+    else if (key === 'round' || key === 'roundName') data[key] = tidyRound(value);
+    // Labels with the round in brackets, e.g. "Solve 3 – Some Open (Combined Final)".
+    else if (value.endsWith(')')) data[key] = value.replace(/\(([^()]*(?:Round|round|Final))\)$/, (m, round) => `(${tidyRound(round)})`);
+  }
+  return data;
+}
+
 export function roundLabelFallback(round) {
-  const map = { 1: 'Round 1', 2: 'Round 2', 3: 'Round 3', 4: 'Round 4', c: 'Combined Round', d: 'Combined Final', e: 'Semi Final', f: 'Final', b: 'B Final', g: 'First Round' };
-  return map[round] || round || '—';
+  return ROUND_BY_CODE[round] || tidyRound(round) || '—';
 }
 
 export function standardDeviation(values) {
