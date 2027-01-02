@@ -2,43 +2,51 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://www.worldcubeassociation.org https://live.worldcubeassociation.org; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://www.worldcubeassociation.org https://live.worldcubeassociation.org https://xqneepovezwhsbiqggdv.supabase.co https://wca-parquet.fawcastats.workers.dev https://pub-968764766d9f40a8b51a059fe21a1a34.r2.dev; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <title>Competition rankings · Tile</title>
 <link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="home.css">
 <style>
-.cp{max-width:1100px;margin:0 auto;padding:1.5rem 1rem}
-.cp form{display:flex;gap:.5rem}
-.cp input,.cp form button{padding:.65rem .8rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border);border-radius:8px}
-.cp input{flex:1;min-width:0}
-.cp select{max-width:100%;padding:.4rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border)}
-.cp small{color:var(--text-dim)}
+#form{display:flex;gap:.5rem}
+#q{flex:1;min-width:0}
+#q,#board select{padding:.5rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border);border-radius:6px;max-width:100%}
 #matches{list-style:none;padding:0}
-#matches li{padding:.7rem .9rem;margin:.5rem 0;background:var(--panel);border:1px solid var(--panel-border);border-radius:8px}
-#matches small{display:block}
+#matches li{padding:.6rem 0;border-bottom:1px solid var(--panel-border)}
 </style>
 <script src="js/theme.js"></script>
 </head>
-<body class="hub">
-<header class="hub-header"><strong><a href="home.html">← Home</a></strong> <a href="comp.html">Another competition</a></header>
-<main class="cp">
+<body>
+<header class="site-header">
+  <button type="button" class="header-btn menu-toggle" id="menu-toggle" aria-label="Open menu" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+  </button>
   <h1 id="title">Competition rankings</h1>
-  <p><small id="status">Sum of Ranks and Kinch among one competition's competitors. Just for fun.</small></p>
-  <form id="form"><input id="q" type="search" placeholder="Competition name" required> <button>Search</button></form>
+  <div class="header-actions">
+    <a class="header-btn" href="home.html" aria-label="Site home" title="Site home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></a>
+  </div>
+</header>
+<div class="menu-backdrop" id="menu-backdrop"></div>
+<nav class="side-menu" id="side-menu" aria-label="Main menu">
+  <button type="button" class="menu-item active" data-section="records">Records</button>
+  <button type="button" class="menu-item" data-section="rankings">Rankings</button>
+  <button type="button" class="menu-item" data-section="allround">SoR &amp; Kinch</button>
+  <button type="button" class="menu-item" data-section="misc">Misc</button>
+  <a class="menu-item" href="comp.html">Another competition</a>
+</nav>
+<main>
+  <p class="board-note" id="status">Rankings among one competition’s competitors. Just for fun.</p>
+  <form id="form"><input id="q" type="search" placeholder="Competition name" required> <button class="csv-btn">Search</button></form>
   <ul id="matches"></ul>
   <section id="boards" hidden>
-    <div class="subtabs" id="board-tabs">
-      <button type="button" class="subtab-btn active" data-board="records">Records</button>
-      <button type="button" class="subtab-btn" data-board="rankings">Rankings</button>
-      <button type="button" class="subtab-btn" data-board="sor">Sum of Ranks</button>
-      <button type="button" class="subtab-btn" data-board="kinch">Kinch Rank</button>
-      <button type="button" class="subtab-btn" data-board="medals">Top 3s</button>
-      <button type="button" class="subtab-btn" data-board="h2h">Head-to-Head</button>
-      <button type="button" class="subtab-btn" data-board="improved">Most Improved</button>
-    </div>
+    <div class="subtabs" id="board-tabs"></div>
     <div class="panel-controls">
+      <div class="toggle" id="metric-toggle">
+        <button type="button" class="toggle-btn active" data-metric="time">Time dropped</button>
+        <button type="button" class="toggle-btn" data-metric="percent">% dropped</button>
+        <button type="button" class="toggle-btn" data-metric="sor">SoR rank</button>
+        <button type="button" class="toggle-btn" data-metric="kinch">Kinch rank</button>
+      </div>
       <div class="toggle" id="type-toggle">
         <button type="button" class="toggle-btn active" data-type="single">Single</button>
         <button type="button" class="toggle-btn" data-type="average">Average</button>
