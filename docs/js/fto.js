@@ -32,6 +32,9 @@ const open = new Set();
 let shownRows = 20;
 const continentOf = new Map(); // iso2 -> continent name
 const flag = (iso) => (iso && !iso.startsWith('X') ? `${flagEmoji(iso)} ` : '');
+// The filter's value is "", a continent name or a two-letter country code.
+const inFilter = (iso) => { const f = $('region').value; return !f || (f.length === 2 ? iso === f : continentOf.get(iso) === f); };
+
 // Gender comes from public WCA data: a lookup by WCA ID, or the competition's list for first-timers.
 const genders = new Map(); // WCA ID, or "competition|name", -> "m", "f" or "o"
 const genderLists = new Set(); // competitions whose list has been read
@@ -152,6 +155,21 @@ async function loadContinents() {
       if (name) continentOf.set(c.iso2, name);
     }
   } catch { /* the country filter still works */ }
+}
+
+function fillRegions() {
+  const isos = new Set(comps.flatMap((c) => [c.country_iso2, ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.iso))]).filter((i) => country(i)));
+  const option = (value, label) => `<option value="${esc(value)}">${esc(label)}</option>`;
+  const continents = [...new Set([...isos].map((i) => continentOf.get(i)).filter(Boolean))].sort();
+  const html = option('', 'Everywhere')
+    + (continents.length ? `<optgroup label="Continents">${continents.map((c) => option(c, c)).join('')}</optgroup>` : '')
+    + `<optgroup label="Countries">${[...isos].sort((a, b) => country(a).localeCompare(country(b))).map((i) => option(i, `${flag(i)}${country(i)}`)).join('')}</optgroup>`;
+  const select = $('region');
+  if (select.dataset.html === html) return; // leave an open list alone
+  const value = select.value;
+  select.innerHTML = html;
+  select.value = value;
+  select.dataset.html = html;
 }
 
 async function json(url, options) {
@@ -326,7 +344,7 @@ function board(title, field) {
   const best = new Map();
   const counted = [];
   for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
-    if (!(x[field] > 0)) continue;
+    if (!(x[field] > 0 && inFilter(x.iso))) continue;
     if ($('gender').value && genderOf(c, x) !== $('gender').value) continue;
     counted.push(x);
     if (!(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name, at_comp: c });
@@ -378,13 +396,14 @@ function bodyHtml(c) {
 }
 
 function render() {
+  fillRegions();
   findRecords();
   $('records').innerHTML = recordsHtml();
   $('mine').innerHTML = mineHtml();
   $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
   const q = $('search').value.trim().toLowerCase();
   const now = Date.now();
-  const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []).map((p) => p.name), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
+  const shown = comps.filter((c) => inFilter(c.country_iso2)).filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []).map((p) => p.name), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
   $('comps').innerHTML = shown.map((c) => {
     const first = c.rounds[0];
     const state = !first ? (c.unknown ? 'loading start time…' : 'time not published')
@@ -431,6 +450,7 @@ $('mine').addEventListener('click', (e) => {
 });
 try { $('me').value = localStorage.getItem('fto-me') || ''; } catch {}
 $('gender').addEventListener('change', () => { shownRows = 20; render(); });
+$('region').addEventListener('change', () => { shownRows = 20; render(); });
 $('boards').addEventListener('click', (e) => {
   if (!e.target.classList.contains('more')) return;
   shownRows += 50;
