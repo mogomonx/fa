@@ -127,9 +127,9 @@ export function recordsTableHtml(wcaId, personal, liveRanks = null, state = null
     .map(({ event, s, a }) => {
       const sr = liveRanks?.get(`${event.id}|single`) || s?.officialRanks || {};
       const ar = liveRanks?.get(`${event.id}|average`) || a?.officialRanks || {};
+      const moved = (type, key) => rankMove(changes?.get(`${event.id}|${type}`)?.[key]);
       const sr1 = state ? `<td class="dim">${num(state.places.get(`${event.id}|single`))}${moved('single', 'state')}</td>` : '';
       const sr2 = state ? `<td class="dim">${num(state.places.get(`${event.id}|average`))}${moved('average', 'state')}</td>` : '';
-      const moved = (type, key) => rankMove(changes?.get(`${event.id}|${type}`)?.[key]);
       return `
       <tr>
         <td class="icon-cell">${eventIcon(event.id, event.name)}</td>
@@ -195,11 +195,11 @@ function rankChanges(wcaId, ranks, mine) {
 // Redraws the records table with SR (where the person's country has states) and live NR / CR / WR.
 export function showLiveRanks(wcaId, personal, container) {
   const dated = store.timeTravelDate || store.timeFrame;
-  const rows = dated ? [] : store.liveRows || [];
+  if (dated) return Promise.resolve(null);
+  const rows = store.liveRows || [];
   const country = store.people.get(wcaId)?.countryIso2;
   // State pages already show the state rank as their own column.
-  const wantState = !dated && store.listKind !== 'state' && hasStates(country);
-  if (!rows.length && !wantState) return;
+  const wantState = store.listKind !== 'state' && hasStates(country);
   const items = store.rankings.events.flatMap((event) =>
     ['single', 'average'].flatMap((type) => {
       const row = (event[type] || []).find((r) => r.wcaId === wcaId);
@@ -212,15 +212,20 @@ export function showLiveRanks(wcaId, personal, container) {
     const table = container.querySelector('.records-table')?.closest('.table-wrap');
     if (table && wanted === wcaId) table.outerHTML = recordsTableHtml(wcaId, personal, ranks, mine, rankChanges(wcaId, ranks, mine));
   };
-  if (rows.length) {
-    import('../live-ranks.js')
-      .then((m) => m.liveRanks({ wcaId, country, rows, items }))
-      .then((result) => {
-        ranks = result;
-        draw();
-      })
-      .catch((err) => console.warn('Live ranks unavailable:', err));
-  }
+  // Also fills in official places the list's file does not have.
+  const result = import('../live-ranks.js')
+    .then((m) => m.liveRanks({ wcaId, country, rows, items }))
+    .then((found) => {
+      ranks = found;
+      draw();
+      return found;
+    })
+    .catch((err) => {
+      console.warn('Ranks unavailable:', err);
+      container.querySelector('.records-table')?.closest('.table-wrap')
+        ?.insertAdjacentHTML('afterend', `<p class="board-note">Could not load rankings: ${esc(err.message)}</p>`);
+      return null;
+    });
   if (wantState) {
     findState(wcaId, country)
       .then((s) => {
@@ -237,10 +242,11 @@ export function showLiveRanks(wcaId, personal, container) {
       })
       .catch((err) => console.warn('State ranks unavailable:', err));
   }
+  return result;
 }
 
 // The Best ranks pane; it loads nothing until its tab is opened.
-export function setupBestRanks(wcaId, container) {
+export function setupBestRanks(wcaId, container, liveRanks) {
   const country = store.people.get(wcaId)?.countryIso2 || pageCountry();
   const pane = container.querySelector('#profile-pane-best');
   const events = store.rankings.events.filter((e) => (e.single || []).some((r) => r.wcaId === wcaId));
@@ -248,7 +254,7 @@ export function setupBestRanks(wcaId, container) {
     pane.innerHTML = '<p class="empty-note">Best ranks aren\'t available: no country is recorded for this person.</p>';
     return;
   }
-  mountBestRanks(pane, wcaId, country, events);
+  mountBestRanks(pane, wcaId, country, events, liveRanks);
   container.querySelector('[data-ptab="best"]').addEventListener('click', () => pane.draw?.(), { once: true });
 }
 
@@ -417,8 +423,7 @@ function renderProfile(wcaId) {
 
   if (rankEvents.length) setupProfileRankings(rankEvents);
 
-  showLiveRanks(wcaId, personal, container);
-  setupBestRanks(wcaId, container);
+  setupBestRanks(wcaId, container, showLiveRanks(wcaId, personal, container));
 
   // Personal profiles end with the display-name settings (and "Remove my profile").
   if (personal) renderNameSettings(container, store.personalListId);
