@@ -47,19 +47,20 @@ function places(people, events) {
 
 export async function mostImproved(comp, rows, onProgress) {
   onProgress('Loading national results…');
+  const code = comp.country_iso2;
   let failed = 0;
   let rankNote = '';
   let pool = [];
   let events = activeEvents();
   let states = {};
   try {
-    const file = await fetchPage('AU', 'people');
+    const file = await fetchPage(code, 'people');
     events = events.filter((e) => file.events.includes(e.id));
-    pool = unpackPeople(file, 'AU');
+    pool = unpackPeople(file, code);
   } catch (e) {
     rankNote = `National ranks could not load (${e.message}).`;
   }
-  try { states = await loadStates(); } catch (e) { rankNote += ` State ranks could not load (${e.message}).`; }
+  try { if (code === 'AU') states = await loadStates(); } catch (e) { rankNote += ` State ranks could not load (${e.message}).`; }
 
   const ids = [...new Set(rows.map((r) => r.wcaId).filter((id) => /^\d{4}[A-Z]{4}\d{2}$/.test(id)))];
   const found = [];
@@ -88,7 +89,7 @@ export async function mostImproved(comp, rows, onProgress) {
 
   onProgress('Working out ranks…');
   const known = new Set(pool.map((p) => p.wcaId));
-  const aussies = new Map(found.filter((p) => known.has(p.wcaId) || p.iso === 'AU').map((p) => [p.wcaId, p]));
+  const aussies = new Map(found.filter((p) => known.has(p.wcaId) || p.iso === code).map((p) => [p.wcaId, p]));
   const at = (when) => [
     ...pool.filter((p) => !aussies.has(p.wcaId)),
     ...[...aussies.values()].map((p) => ({ wcaId: p.wcaId, name: p.name, events: p[when] })),
@@ -100,7 +101,7 @@ export async function mostImproved(comp, rows, onProgress) {
     const s = states[id];
     if (s) byState[s] ||= both((p) => states[p.wcaId] === s);
   }
-  return { found, national, byState, states, failed, rankNote };
+  return { found, national, byState, states, failed, rankNote, code };
 }
 
 // Time: every timed event's drop added up (not FMC or Multi-Blind). Percent: each event's drop, added up.
@@ -128,7 +129,7 @@ export function drawImproved(data, metric, type, esc) {
     rows = data.found.map((p) => ({ p, ...dropped(p, type, metric) })).filter((r) => r.count).sort((a, b) => b.total - a.total)
       .map((r) => ({ p: r.p, cells: [r.count, `<strong>${metric === 'time' ? `${(r.total / 100).toFixed(2)}s` : `${r.total.toFixed(1)}%`}</strong>`] }));
   } else {
-    note = `Places gained in ${metric === 'kinch' ? 'Kinch' : `Sum of Ranks (${type})`}. Australians only. ${data.rankNote}`;
+    note = `Places gained in ${metric === 'kinch' ? 'Kinch' : `Sum of Ranks (${type})`}. Competitors from the host country only${data.code === 'AU' ? '' : ', no state ranks outside Australia'}. ${data.rankNote}`;
     head = ['State', 'SR', 'National', 'NR'];
     const move = (ranks, id) => {
       const was = ranks?.before[key].get(id);
