@@ -15,22 +15,50 @@ const json = async (url) => {
   return res.json();
 };
 
-const link = (c) => `<li><a href="comp.html?id=${esc(c.id)}">${esc(c.name)}</a> <small>${esc(formatDate(c.start_date))} · ${esc(c.city)}</small></li>`;
+const link = (c) => `<li><a href="comp.html?id=${esc(c.id)}">${flagEmoji(c.country_iso2)} ${esc(c.name)}</a> <small>${esc(formatDate(c.start_date))} · ${esc(c.city)}</small></li>`;
 
-async function search(query) {
-  const list = await json(`${WCA}?${query}&per_page=25`);
-  $('matches').innerHTML = list.map(link).join('') || '<li>No competitions found.</li>';
+const COUNTRIES = 'AD AE AF AL AM AR AT AU AZ BA BD BE BG BH BN BO BR BY CA CH CL CN CO CR CU CY CZ DE DK DO DZ EC EE EG ES FI FR GB GE GH GR GT HK HN HR HU ID IE IL IN IQ IR IS IT JM JO JP KE KG KH KR KW KZ LA LB LK LT LU LV MA MD ME MG MK MM MN MO MT MU MX MY NI NL NO NP NZ OM PA PE PH PK PL PS PT PY QA RO RS RU SA SE SG SI SK SV SY TH TJ TN TR TW UA US UY UZ VE VN ZA ZM ZW'.split(' ');
+const today = new Date().toLocaleDateString('en-CA'); // yyyy-mm-dd, local
+let page = 1;
+
+// Newest first, over every competition that has started, narrowed by whatever is filled in.
+async function search(more = false) {
+  page = more ? page + 1 : 1;
+  const year = $('year').value;
+  const params = new URLSearchParams({ sort: '-start_date', per_page: 25, page, end: year && year < today.slice(0, 4) ? `${year}-12-31` : new Date(Date.now() + 4 * 86400000).toLocaleDateString('en-CA') });
+  if (year) params.set('start', `${year}-01-01`);
+  if ($('country').value) params.set('country_iso2', $('country').value);
+  if ($('q').value.trim()) params.set('q', $('q').value.trim());
+  const list = await json(`${WCA}?${params}`);
+  const html = list.filter((c) => c.start_date <= today).map(link).join('');
+  if (more) $('matches').insertAdjacentHTML('beforeend', html);
+  else $('matches').innerHTML = html || '<li>No competitions found.</li>';
+  $('more').hidden = list.length < 25;
+}
+
+function setupSearch() {
+  const names = new Intl.DisplayNames(['en'], { type: 'region' });
+  $('country').insertAdjacentHTML('beforeend', COUNTRIES.map((c) => [names.of(c), c]).sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, c]) => `<option value="${c}">${esc(name)}</option>`).join(''));
+  for (let y = Number(today.slice(0, 4)); y >= 2003; y--) $('year').insertAdjacentHTML('beforeend', `<option>${y}</option>`);
+  $('form').addEventListener('submit', (e) => { e.preventDefault(); search().catch(fail); });
+  for (const id of ['country', 'year']) $(id).addEventListener('change', () => search().catch(fail));
+  $('more').addEventListener('click', () => search(true).catch(fail));
+  search().catch(fail);
 }
 
 const view = { board: 'records', type: 'single', view: 'leaderboard', metric: 'time' };
-let built;
-let people;
-let comp;
-let compRows;
+let built, people, comp, compRows;
 let improved; // null until asked for, then 'loading', an error message or the result
 
 const colored = (score) => `<span style="color:${kinchColor(score)}">${score.toFixed(2)}</span>`;
 const MEDALS = { 1: 'rank-gold', 2: 'rank-silver', 3: 'rank-bronze' };
+const who = (id) => {
+  const p = people.get(id);
+  const flag = p.countryIso2 ? flagEmoji(p.countryIso2) : '';
+  if (id.startsWith('new:')) return `${flag} ${esc(p.name)}`;
+  return `${flag} <a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(id)}" target="_blank" rel="noopener">${esc(p.name)}</a>`;
+};
 
 function cell(v) {
   if (v == null) return '—';
@@ -52,7 +80,6 @@ async function loadImproved() {
   if (view.board === 'improved') draw();
 }
 
-// The same two layouts as a list's All-Rounding tab.
 function draw() {
   const improving = view.board === 'improved';
   const tabled = view.board === 'sor' || view.board === 'kinch';
@@ -65,30 +92,22 @@ function draw() {
     return;
   }
   if (EXTRAS[view.board]) {
-    const who = (id) => {
-      const p = people.get(id);
-      return `${p.countryIso2 ? flagEmoji(p.countryIso2) : ''} <a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(id)}" target="_blank" rel="noopener">${esc(p.name)}</a>`;
-    };
     $('board').innerHTML = EXTRAS[view.board](built, who, view.board === 'h2h' ? people : view.board === 'results' ? compRows : view.type);
     return;
   }
+  // The same two layouts as a list's All-Rounding tab.
   const kinch = view.board === 'kinch';
   const rows = kinch ? built.kinch.overall : built.sumOfRanks[view.type];
   const events = view.view === 'detailed' && rows.length ? built.events.filter((e) => e.id in rows[0].components) : [];
   const head = events.map((e) => `<th>${eventIcon(e.id, e.name)}</th>`).join('');
-  const body = rows.map((row, i) => {
-    const p = people.get(row.wcaId);
-    const name = `<a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(row.wcaId)}" target="_blank" rel="noopener">${esc(p.name)}</a>`;
-    return `<tr class="${i < 3 ? `rank-${i + 1}` : ''}"><td class="rank-cell">${i + 1}</td><td class="name-cell">${p.countryIso2 ? flagEmoji(p.countryIso2) : ''} ${name}</td>${events.map((e) => `<td>${cell(row.components[e.id])}</td>`).join('')}<td><strong>${kinch ? colored(row.score) : row.total}</strong></td></tr>`;
-  }).join('');
+  const body = rows.map((row, i) => `<tr class="${i < 3 ? `rank-${i + 1}` : ''}"><td class="rank-cell">${i + 1}</td><td class="name-cell">${who(row.wcaId)}</td>${events.map((e) => `<td>${cell(row.components[e.id])}</td>`).join('')}<td><strong>${kinch ? colored(row.score) : row.total}</strong></td></tr>`).join('');
   $('board').innerHTML = rows.length
     ? `<table><thead><tr><th>#</th><th class="name-header">Name</th>${head}<th>${kinch ? 'Kinch' : 'Total'}</th></tr></thead><tbody>${body}</tbody></table>`
     : '<p class="empty-note">No results yet.</p>';
 }
 
 bindExtras($('board'), draw);
-
-function bindToggle(id, key) {
+for (const [id, key] of [['metric-toggle', 'metric'], ['type-toggle', 'type'], ['view-toggle', 'view']]) {
   const buttons = $(id).querySelectorAll('button');
   buttons.forEach((b) => b.addEventListener('click', () => {
     view[key] = b.dataset[key];
@@ -96,15 +115,12 @@ function bindToggle(id, key) {
     draw();
   }));
 }
-bindToggle('metric-toggle', 'metric');
-bindToggle('type-toggle', 'type');
-bindToggle('view-toggle', 'view');
 
 // The side menu picks a section; sections with more than one board get subtabs.
 const SECTIONS = {
-  results: [['results', 'Results']],
   records: [['records', 'Records']],
   rankings: [['rankings', 'Rankings']],
+  results: [['results', 'Results']],
   allround: [['sor', 'Sum of Ranks'], ['kinch', 'Kinch Rank']],
   misc: [['improved', 'Most Improved'], ['medals', 'Top 3s'], ['h2h', 'Head-to-Head']],
 };
@@ -120,6 +136,7 @@ $('board-tabs').addEventListener('click', (e) => {
   $('board-tabs').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === e.target));
   draw();
 });
+
 const menu = (open) => {
   document.body.classList.toggle('menu-open', open);
   $('menu-toggle').setAttribute('aria-expanded', open);
@@ -152,15 +169,12 @@ function chips() {
   const wanted = $('profile-search').value.trim().toLowerCase();
   $('chips').innerHTML = built.kinch.overall.map((r) => people.get(r.wcaId))
     .filter((p) => p.name.toLowerCase().includes(wanted))
-    .map((p) => (p.wcaId.startsWith('new:')
-      ? `<span class="member-chip">${esc(p.name)}</span>`
-      : `<a class="member-chip name-link" href="https://www.worldcubeassociation.org/persons/${esc(p.wcaId)}" target="_blank" rel="noopener">${esc(p.name)}</a>`))
+    .map((p) => `<span class="member-chip">${who(p.wcaId)}</span>`)
     .join('');
 }
 $('profile-search').addEventListener('input', chips);
 
 async function show(id) {
-  $('form').hidden = true;
   $('status').textContent = 'Loading results…';
   comp = await json(`${WCA}/${encodeURIComponent(id)}`);
   $('title').textContent = comp.name;
@@ -195,11 +209,9 @@ async function show(id) {
 }
 
 const fail = (e) => { $('status').textContent = `Could not load (${e.message}). Reload to try again.`; };
-$('form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  search(`q=${encodeURIComponent($('q').value.trim())}`).catch(fail);
-});
 
 const id = new URLSearchParams(location.search).get('id');
-if (id) show(id).catch(fail);
-else search(`country_iso2=AU&sort=-start_date&start=2026-11-01&end=${new Date(Date.now() + 86400000).toISOString().slice(0, 10)}`).catch(fail);
+if (id) {
+  $('form').hidden = true;
+  show(id).catch(fail);
+} else setupSearch();
