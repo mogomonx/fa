@@ -118,6 +118,7 @@ export async function applyLiveResults(source, data) {
     };
     return {
       rankings,
+      rows,
       patchIndividual,
       recentActivity: { windowDays: 14, ...data.recentActivity, items: [...items, ...(data.recentActivity?.items || [])] },
     };
