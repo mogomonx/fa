@@ -8,9 +8,8 @@
 <title>Competition rankings · Tile</title>
 <link rel="stylesheet" href="style.css">
 <style>
-#form{display:flex;gap:.5rem}
-#q{flex:1;min-width:0}
-#q,#board select{padding:.5rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border);border-radius:6px;max-width:100%}
+#q{flex:1;min-width:12rem}
+#q,#form select,#board select{padding:.5rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border);border-radius:6px;max-width:100%}
 #matches{list-style:none;padding:0}
 #matches li{padding:.6rem 0;border-bottom:1px solid var(--panel-border)}
 </style>
@@ -39,8 +38,9 @@
 </nav>
 <main class="container">
   <p class="board-note" id="status">Rankings among one competition’s competitors. Just for fun.</p>
-  <form id="form"><input id="q" type="search" placeholder="Competition name" required> <button class="csv-btn">Search</button></form>
+  <form id="form" class="panel-controls"><input id="q" type="search" placeholder="Competition name or city"><select id="country" aria-label="Country"><option value="">All countries</option></select><select id="year" aria-label="Year"><option value="">Any year</option></select><button class="csv-btn">Search</button></form>
   <ul id="matches"></ul>
+  <button type="button" class="csv-btn" id="more" hidden>Show older competitions</button>
   <section id="home" hidden>
     <div class="panel-controls"><input type="text" id="profile-search" placeholder="Find a competitor by name..." autocomplete="off"></div>
     <div class="home-links" style="margin-bottom:1.5rem">
