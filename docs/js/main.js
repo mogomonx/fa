@@ -651,7 +651,7 @@ async function addLiveResults(country) {
     if (dateView()) return say('off in date views');
     if (store.listKind !== 'country') await addLiveHistory(country); // country pages add theirs when loaded
     await ensureData(['fullRankings']); // places are only right with everyone loaded
-    const next = rows.length ? live.overlayLive(store.live.rankings, rows) : null;
+    const next = rows.length ? await live.overlayLive(store.live.rankings, rows) : null;
     if (!next) return say(`${live.report}, no changes`);
     store.rankings = next;
     store.live.rankings = next;
