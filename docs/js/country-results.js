@@ -1,3 +1,4 @@
+import { tidyRound } from './format.js';
 // Every result of one country, as full-results entries (H2).
 //
 // A country page (?list=country-au) starts from the ranks files only, which is enough for
@@ -84,7 +85,7 @@ export async function loadCountryEntries({ country, events, people, query }) {
       competitionName: share(r.competition_name || r.competition_id),
       date: y && m && d ? share(`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`) : null,
       round: share(r.round_type_id),
-      roundName: r.round_name ? share(r.round_name) : null,
+      roundName: r.round_name ? share(tidyRound(r.round_name)) : null,
       roundRank: r.round_rank ?? null,
       pos: r.pos ?? null,
       single: r.best ?? null,
