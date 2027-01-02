@@ -114,7 +114,7 @@ function rankLabel() {
 // NR | CR | WR | group rank | SINGLE || AVERAGE | group rank | WR | CR | NR
 // A personal profile has no group, so the "group rank" columns are left out.
 // state: { code, places } adds an SR column (profiles of people from a country with states).
-export function recordsTableHtml(wcaId, personal, liveRanks = null, state = null) {
+export function recordsTableHtml(wcaId, personal, liveRanks = null, state = null, changes = null) {
   const rows = store.rankings.events
     .map((event) => {
       const s = (event.single || []).find((r) => r.wcaId === wcaId);
@@ -127,22 +127,23 @@ export function recordsTableHtml(wcaId, personal, liveRanks = null, state = null
     .map(({ event, s, a }) => {
       const sr = liveRanks?.get(`${event.id}|single`) || s?.officialRanks || {};
       const ar = liveRanks?.get(`${event.id}|average`) || a?.officialRanks || {};
-      const sr1 = state ? `<td class="dim">${num(state.places.get(`${event.id}|single`))}</td>` : '';
-      const sr2 = state ? `<td class="dim">${num(state.places.get(`${event.id}|average`))}</td>` : '';
+      const sr1 = state ? `<td class="dim">${num(state.places.get(`${event.id}|single`))}${moved('single', 'state')}</td>` : '';
+      const sr2 = state ? `<td class="dim">${num(state.places.get(`${event.id}|average`))}${moved('average', 'state')}</td>` : '';
+      const moved = (type, key) => rankMove(changes?.get(`${event.id}|${type}`)?.[key]);
       return `
       <tr>
         <td class="icon-cell">${eventIcon(event.id, event.name)}</td>
         <td class="event-name-cell">${esc(event.name)}</td>
-        ${sr1}<td class="dim">${num(sr.country)}</td>
-        <td class="dim">${num(sr.continent)}</td>
-        <td class="dim">${num(sr.world)}</td>
+        ${sr1}<td class="dim">${num(sr.country)}${moved('single', 'country')}</td>
+        <td class="dim">${num(sr.continent)}${moved('single', 'continent')}</td>
+        <td class="dim">${num(sr.world)}${moved('single', 'world')}</td>
         ${personal ? '' : `<td>${s ? `#${s.rank}` : '—'}</td>`}
         <td class="result-cell split-l">${s ? s.display + liveMark(s.live) : '—'}</td>
         <td class="result-cell split-r">${event.hasAverage ? (a ? a.display + liveMark(a.live) : '—') : 'N/A'}</td>
         ${personal ? '' : `<td>${a ? `#${a.rank}` : '—'}</td>`}
-        <td class="dim">${num(ar.world)}</td>
-        <td class="dim">${num(ar.continent)}</td>
-        <td class="dim">${num(ar.country)}</td>${sr2}
+        <td class="dim">${num(ar.world)}${moved('average', 'world')}</td>
+        <td class="dim">${num(ar.continent)}${moved('average', 'continent')}</td>
+        <td class="dim">${num(ar.country)}${moved('average', 'country')}</td>${sr2}
       </tr>`;
     })
     .join('');
@@ -166,6 +167,31 @@ export function recordsTableHtml(wcaId, personal, liveRanks = null, state = null
     </div>`;
 }
 
+// Places climbed (up) or lost (down) because of this week's live results.
+function rankMove(n) {
+  if (!n) return '';
+  return ` <span class="live-move ${n > 0 ? 'up' : 'down'}" title="Change from live results">${n > 0 ? '▲' : '▼'}${Math.abs(n)}</span>`;
+}
+
+// Map("event|type" -> { world, continent, country, state }) of places climbed.
+function rankChanges(wcaId, ranks, mine) {
+  const out = new Map();
+  for (const event of store.beforeLive?.events || []) {
+    for (const type of ['single', 'average']) {
+      const key = `${event.id}|${type}`;
+      const old = (event[type] || []).find((r) => r.wcaId === wcaId)?.officialRanks;
+      const now = ranks?.get(key);
+      const change = {};
+      for (const k of ['world', 'continent', 'country']) if (old?.[k] > 0 && now?.[k] > 0) change[k] = old[k] - now[k];
+      const was = mine?.before.get(key);
+      const is = mine?.places.get(key);
+      if (was && is) change.state = was - is;
+      out.set(key, change);
+    }
+  }
+  return out;
+}
+
 // Redraws the records table with SR (where the person's country has states) and live NR / CR / WR.
 export function showLiveRanks(wcaId, personal, container) {
   const dated = store.timeTravelDate || store.timeFrame;
@@ -184,7 +210,7 @@ export function showLiveRanks(wcaId, personal, container) {
   let mine = null;
   const draw = () => {
     const table = container.querySelector('.records-table')?.closest('.table-wrap');
-    if (table && wanted === wcaId) table.outerHTML = recordsTableHtml(wcaId, personal, ranks, mine);
+    if (table && wanted === wcaId) table.outerHTML = recordsTableHtml(wcaId, personal, ranks, mine, rankChanges(wcaId, ranks, mine));
   };
   if (rows.length) {
     import('../live-ranks.js')
@@ -199,7 +225,14 @@ export function showLiveRanks(wcaId, personal, container) {
     findState(wcaId, country)
       .then((s) => {
         if (!s) return;
-        mine = { code: s.code, places: statePlaces(s, wcaId, items, rows) };
+        // The same places without this week's results, to show what changed.
+        const was = (store.beforeLive?.events || []).flatMap((e) =>
+          ['single', 'average'].flatMap((type) => {
+            const row = (e[type] || []).find((r) => r.wcaId === wcaId);
+            return row ? [{ eventId: e.id, type, value: row.value }] : [];
+          })
+        );
+        mine = { code: s.code, places: statePlaces(s, wcaId, items, rows), before: statePlaces(s, wcaId, was) };
         draw();
       })
       .catch((err) => console.warn('State ranks unavailable:', err));
