@@ -20,6 +20,7 @@ import { eventPlaces, sumOfRanks, kinch } from './region-records.js';
 import { myWcaId, findPage } from './find-me.js';
 import { isPinned, togglePin } from './pins.js';
 import { activeEvents, SINGLE_ONLY_EVENTS } from './rankings-core.js';
+import { tidyRound, roundLabelFallback } from './format.js';
 import { eventIcon } from './icons.js';
 import { formatDate, formatResultLike, flagEmoji, kinchColor, placementSuffix } from './format.js';
 
@@ -426,7 +427,7 @@ function resultsHtml(entries, eventId) {
   return `<div class="scroll-table"><table>
     <thead><tr><th>Competition</th><th>Date</th><th>Round</th><th>Place</th><th>Single</th><th>Average</th><th>Solves</th></tr></thead>
     <tbody>${mine.map((e) => `<tr>
-      <td>${esc(e.competitionName)}</td><td>${formatDate(e.date)}</td><td>${esc(e.roundName || e.round)}</td>
+      <td>${esc(e.competitionName)}</td><td>${formatDate(e.date)}</td><td>${esc(tidyRound(e.roundName) || roundLabelFallback(e.round))}</td>
       <td>${e.pos ? e.pos + placementSuffix(e.pos) : '—'}</td>
       <td class="result-cell">${formatResultLike(e.single, event, false)}</td>
       <td class="result-cell">${formatResultLike(e.average, event, true)}</td>
