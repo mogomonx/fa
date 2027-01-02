@@ -4,7 +4,7 @@ import { competitionEntries } from './live-au.js';
 import { flagEmoji, formatDate, kinchColor } from './format.js';
 import { eventIcon } from './icons.js';
 import { EXTRAS, bindExtras } from './comp-extras.js';
-import { mostImproved } from './comp-improved.js';
+import { mostImproved, drawImproved } from './comp-improved.js';
 
 const WCA = 'https://www.worldcubeassociation.org/api/v0/competitions';
 const $ = (id) => document.getElementById(id);
@@ -22,7 +22,7 @@ async function search(query) {
   $('matches').innerHTML = list.map(link).join('') || '<li>No competitions found.</li>';
 }
 
-const view = { board: 'records', type: 'single', view: 'leaderboard' };
+const view = { board: 'records', type: 'single', view: 'leaderboard', metric: 'time' };
 let built;
 let people;
 let comp;
@@ -42,37 +42,26 @@ function cell(v) {
 async function loadImproved() {
   improved = 'loading';
   try {
-    improved = await mostImproved(comp, compRows, (done, total) => {
-      if (view.board === 'improved') $('board').innerHTML = `<p class="empty-note">Loading histories: ${done} of ${total}…</p>`;
+    improved = await mostImproved(comp, compRows, (text) => {
+      if (view.board === 'improved') $('board').innerHTML = `<p class="empty-note">${esc(text)}</p>`;
     });
   } catch (e) {
-    improved = `Could not load (${e.message}). Click the tab again to retry.`;
+    console.error(e);
+    improved = `Could not load (${e.message}). Open this tab again to retry.`;
   }
   if (view.board === 'improved') draw();
 }
 
-function drawImproved() {
-  if (improved === 'loading') return;
-  if (typeof improved === 'string' || !improved) {
-    $('board').innerHTML = `<p class="empty-note">${esc(improved || 'Loading…')}</p>`;
-    return;
-  }
-  const body = improved.list.map((r, i) => `<tr><td class="rank-cell">${r.first ? '—' : i + 1}</td><td class="name-cell"><a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(r.wcaId)}" target="_blank" rel="noopener">${esc(r.name)}</a>${r.first ? ' <small>first comp</small>' : ''}</td><td>${colored(r.before)}</td><td>${colored(r.after)}</td><td><strong>+${r.change.toFixed(2)}</strong></td></tr>`).join('');
-  const missed = improved.failed ? `<p class="empty-note">${improved.failed} competitor(s) could not be loaded.</p>` : '';
-  $('board').innerHTML = improved.list.length
-    ? `<p class="board-note">National Kinch before and after this competition, Australians only, against today's national records.</p><table><thead><tr><th>#</th><th class="name-header">Name</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>${body}</tbody></table>${missed}`
-    : `<p class="empty-note">No Australian competitors to compare.</p>${missed}`;
-}
-
 // The same two layouts as a list's All-Rounding tab.
 function draw() {
-  const isImproved = view.board === 'improved';
+  const improving = view.board === 'improved';
   const tabled = view.board === 'sor' || view.board === 'kinch';
-  $('type-toggle').style.display = view.board === 'sor' || view.board === 'rankings' ? '' : 'none';
+  $('metric-toggle').style.display = improving ? '' : 'none';
+  $('type-toggle').style.display = view.board === 'sor' || view.board === 'rankings' || (improving && view.metric !== 'kinch') ? '' : 'none';
   $('view-toggle').style.display = tabled ? '' : 'none';
-  if (isImproved) {
+  if (improving) {
     if (!improved || (typeof improved === 'string' && improved !== 'loading')) loadImproved();
-    drawImproved();
+    if (typeof improved === 'object') $('board').innerHTML = drawImproved(improved, view.metric, view.type, esc);
     return;
   }
   if (EXTRAS[view.board]) {
@@ -99,7 +88,7 @@ function draw() {
 
 bindExtras($('board'), draw);
 
-for (const [id, key] of [['board-tabs', 'board'], ['type-toggle', 'type'], ['view-toggle', 'view']]) {
+function bindToggle(id, key) {
   const buttons = $(id).querySelectorAll('button');
   buttons.forEach((b) => b.addEventListener('click', () => {
     view[key] = b.dataset[key];
@@ -107,6 +96,43 @@ for (const [id, key] of [['board-tabs', 'board'], ['type-toggle', 'type'], ['vie
     draw();
   }));
 }
+bindToggle('metric-toggle', 'metric');
+bindToggle('type-toggle', 'type');
+bindToggle('view-toggle', 'view');
+
+// The side menu picks a section; sections with more than one board get subtabs.
+const SECTIONS = {
+  records: [['records', 'Records']],
+  rankings: [['rankings', 'Rankings']],
+  allround: [['sor', 'Sum of Ranks'], ['kinch', 'Kinch Rank']],
+  misc: [['improved', 'Most Improved'], ['medals', 'Top 3s'], ['h2h', 'Head-to-Head']],
+};
+function subtabs(section) {
+  const list = SECTIONS[section];
+  $('board-tabs').style.display = list.length > 1 ? '' : 'none';
+  $('board-tabs').innerHTML = list.map(([id, label], i) => `<button type="button" class="subtab-btn${i ? '' : ' active'}" data-board="${id}">${label}</button>`).join('');
+  view.board = list[0][0];
+}
+$('board-tabs').addEventListener('click', (e) => {
+  if (!e.target.dataset.board) return;
+  view.board = e.target.dataset.board;
+  $('board-tabs').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === e.target));
+  draw();
+});
+const menu = (open) => {
+  document.body.classList.toggle('menu-open', open);
+  $('menu-toggle').setAttribute('aria-expanded', open);
+};
+$('menu-toggle').addEventListener('click', () => menu(!document.body.classList.contains('menu-open')));
+$('menu-backdrop').addEventListener('click', () => menu(false));
+document.querySelectorAll('[data-section]').forEach((item) => item.addEventListener('click', () => {
+  document.querySelectorAll('[data-section]').forEach((x) => x.classList.toggle('active', x === item));
+  menu(false);
+  if (!built) return;
+  subtabs(item.dataset.section);
+  draw();
+}));
+subtabs('records');
 
 async function show(id) {
   $('form').hidden = true;
