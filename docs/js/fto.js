@@ -4,7 +4,7 @@ import { flagEmoji } from './format.js';
 
 const WCA = 'https://www.worldcubeassociation.org/api';
 const OLD = 'https://live.worldcubeassociation.org/api';
-const CUBING = 'https://api.cubing.com/competitions';
+const CUBING = 'https://cubing-relay.fawcastats.workers.dev/competitions'; // our relay to cubing.com
 // Competitions in China are run on cubing.com; the WCA lists that page as their website.
 const cubingSlug = (c) => /^https?:\/\/(?:www\.)?cubing\.com\/competition\/([A-Za-z0-9_-]+)/.exec(c.website || '')?.[1];
 const DAYS = ['2027-01-02', '2027-01-03'];
@@ -32,9 +32,6 @@ const open = new Set();
 let shownRows = 20;
 const continentOf = new Map(); // iso2 -> continent name
 const flag = (iso) => (iso && !iso.startsWith('X') ? `${flagEmoji(iso)} ` : '');
-// The filter's value is "", a continent name or a two-letter country code.
-const inFilter = (iso) => { const f = $('region').value; return !f || (f.length === 2 ? iso === f : continentOf.get(iso) === f); };
-
 // Gender comes from public WCA data: a lookup by WCA ID, or the competition's list for first-timers.
 const genders = new Map(); // WCA ID, or "competition|name", -> "m", "f" or "o"
 const genderLists = new Set(); // competitions whose list has been read
@@ -71,7 +68,6 @@ async function loadGenders() {
 const PREFIX = { all: '', f: 'F', o: 'X' };
 const CONTINENT_CODE = { Africa: 'AfR', Asia: 'AsR', Europe: 'ER', 'North America': 'NAR', Oceania: 'OcR', 'South America': 'SAR' };
 let records = new Map(); // "group|single or average|area" -> { value, x, comp }
-let recordTab = 'all';
 
 function findRecords() {
   records = new Map();
@@ -99,13 +95,54 @@ function recordTag(c, x, field) {
   return area ? ` <small class="live">${code(group, area)}</small>` : '';
 }
 
+// A log of every standing record: world ones first, then continental, then national, each fastest first.
 function recordsHtml() {
-  const f = $('region').value;
-  const areas = f ? [f] : ['World', ...Object.keys(CONTINENT_CODE)];
-  const cell = (rec) => (rec ? `<b>${time(rec.value)}</b> ${flag(rec.x.iso)}${esc(rec.x.name)}<br><small>${esc(rec.comp)}</small>` : '');
-  const body = areas.map((a) => [a, records.get(`${recordTab}|best|${a}`), records.get(`${recordTab}|average|${a}`)]).filter(([, s, v]) => s || v)
-    .map(([a, s, v]) => `<tr><td><b>${code(recordTab, a)}</b><br><small>${esc(a.length === 2 ? country(a) : a)}</small></td><td>${cell(s)}</td><td>${cell(v)}</td></tr>`).join('');
-  return body ? `<table><tr><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>';
+  const found = new Map(); // one line per result and type, with every record it holds
+  for (const [key, rec] of records) {
+    const [group, field, area] = key.split('|');
+    const level = area === 'World' ? 0 : area.length === 2 ? 2 : 1;
+    const id = `${rec.x.key}|${field}`;
+    if (!found.has(id)) found.set(id, { ...rec, field, tags: {} });
+    const tags = found.get(id).tags;
+    if (!tags[group] || level < tags[group].level) tags[group] = { level, code: code(group, area) };
+  }
+  const lines = [...found.values()].map((l) => ({ ...l, level: Math.min(...Object.values(l.tags).map((t) => t.level)) }));
+  const table = (title, level) => {
+    const body = lines.filter((l) => l.level === level).sort((a, b) => a.value - b.value).map((l) => {
+      const tags = ['all', 'f', 'o'].map((g) => l.tags[g]?.code).filter(Boolean).join(' · ');
+      return `<tr><td class="live">${tags}</td><td><b>${time(l.value)}</b><br><small>${l.field === 'best' ? 'single' : 'average'}</small></td><td>${flag(l.x.iso)}${esc(l.x.name)}<br><small>${esc(l.comp)}</small></td></tr>`;
+    }).join('');
+    return body ? `<h3>${title}</h3><table>${body}</table>` : '';
+  };
+  return table('World', 0) + table('Continental', 1) + table('National', 2) || '<small>No results yet.</small>';
+}
+
+// "Find me": one person's places and rounds. The search is remembered in this browser.
+function mineHtml() {
+  const q = $('me').value.trim().toLowerCase();
+  if (q.length < 3) return '<small>Type your name or WCA ID.</small>';
+  const people = new Map();
+  for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
+    if (!people.has(x.key)) people.set(x.key, { key: x.key, name: x.name, iso: x.iso, rounds: [] });
+    people.get(x.key).rounds.push({ c, r, x });
+  }
+  const matches = [...people.values()].filter((p) => p.key.toLowerCase() === q || p.name.toLowerCase().includes(q));
+  if (!matches.length) return '<small>No results found yet.</small>';
+  if (matches.length > 1) return `<p>${matches.slice(0, 20).map((p) => `<button type="button" data-me="${esc(isId(p.key) ? p.key : p.name)}">${flag(p.iso)}${esc(p.name)}</button>`).join(' ')}</p>`;
+  const me = matches[0];
+  const bestOf = (p, field) => Math.min(...p.rounds.map(({ x }) => (x[field] > 0 ? x[field] : Infinity)));
+  const places = ['best', 'average'].map((field) => {
+    const mine = bestOf(me, field);
+    if (mine === Infinity) return '';
+    const place = (test) => 1 + [...people.values()].filter((p) => test(p) && bestOf(p, field) < mine).length;
+    const parts = [`#${place(() => true)} world`];
+    const continent = continentOf.get(me.iso);
+    if (continent) parts.push(`#${place((p) => continentOf.get(p.iso) === continent)} ${esc(continent)}`);
+    if (country(me.iso)) parts.push(`#${place((p) => p.iso === me.iso)} ${esc(country(me.iso))}`);
+    return `<p><b>${field === 'best' ? 'Single' : 'Average'} ${time(mine)}</b><br>${parts.join(' · ')}</p>`;
+  }).join('');
+  const rounds = me.rounds.map(({ c, r, x }) => `<tr><td>${esc(c.name)}<br><small>Round ${r.n}${x.pos ? `, placed ${x.pos}` : ''} · ${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}${recordTag(c, x, 'best')}</td><td><b>${time(x.average)}</b>${recordTag(c, x, 'average')}</td></tr>`).join('');
+  return `<h3>${flag(me.iso)}${esc(me.name)}</h3>${places}<table>${rounds}</table>`;
 }
 
 async function loadContinents() {
@@ -115,21 +152,6 @@ async function loadContinents() {
       if (name) continentOf.set(c.iso2, name);
     }
   } catch { /* the country filter still works */ }
-}
-
-function fillRegions() {
-  const isos = new Set(comps.flatMap((c) => [c.country_iso2, ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.iso))]).filter((i) => country(i)));
-  const option = (value, label) => `<option value="${esc(value)}">${esc(label)}</option>`;
-  const continents = [...new Set([...isos].map((i) => continentOf.get(i)).filter(Boolean))].sort();
-  const html = option('', 'Everywhere')
-    + (continents.length ? `<optgroup label="Continents">${continents.map((c) => option(c, c)).join('')}</optgroup>` : '')
-    + `<optgroup label="Countries">${[...isos].sort((a, b) => country(a).localeCompare(country(b))).map((i) => option(i, `${flag(i)}${country(i)}`)).join('')}</optgroup>`;
-  const select = $('region');
-  if (select.dataset.html === html) return; // leave an open list alone
-  const value = select.value;
-  select.innerHTML = html;
-  select.value = value;
-  select.dataset.html = html;
 }
 
 async function json(url, options) {
@@ -239,19 +261,24 @@ const due = () => comps.flatMap((c) => (c.scoretaking_software === 'external' &&
 
 async function poll() {
   const list = due();
-  let failed = 0;
+  const failed = [];
   await pool(list, 4, async ([c, r]) => {
     try {
       r.rows = (await (cubingSlug(c) ? cubingResults(c, r) : c.scoretaking_software === 'internal' ? newResults(c, r) : oldResults(c, r))).filter((x) => x.solves.length);
       r.done = (r.complete && Date.now() > r.end + HOUR / 2) || Date.now() > r.end + 4 * HOUR;
-    } catch { failed++; }
+    } catch (e) { failed.push(`${c.name}, round ${r.n}: ${e.message}`); }
     renderSoon();
   });
   render();
   await loadGenders();
   render();
   try { localStorage.setItem('fto-snapshot', JSON.stringify(snapshot())); } catch {}
-  if (list.length) $('status').textContent = `Results updated ${new Date().toLocaleTimeString()}${failed ? ` · ${failed} round(s) could not be read` : ''}`;
+  if (!list.length) return;
+  const updated = `Results updated ${new Date().toLocaleTimeString()}`;
+  const wasOpen = $('status').querySelector('details')?.open; // stays open across refreshes
+  $('status').innerHTML = failed.length
+    ? `<details${wasOpen ? ' open' : ''}><summary>${updated} · ${failed.length} round(s) could not be read</summary>${failed.map(esc).join('<br>')}</details>`
+    : updated;
 }
 
 // Drawing is heavy, so while results stream in it happens at most once a second.
@@ -299,7 +326,7 @@ function board(title, field) {
   const best = new Map();
   const counted = [];
   for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
-    if (!(x[field] > 0 && inFilter(x.iso))) continue;
+    if (!(x[field] > 0)) continue;
     if ($('gender').value && genderOf(c, x) !== $('gender').value) continue;
     counted.push(x);
     if (!(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name, at_comp: c });
@@ -351,13 +378,13 @@ function bodyHtml(c) {
 }
 
 function render() {
-  fillRegions();
   findRecords();
   $('records').innerHTML = recordsHtml();
+  $('mine').innerHTML = mineHtml();
   $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
   const q = $('search').value.trim().toLowerCase();
   const now = Date.now();
-  const shown = comps.filter((c) => inFilter(c.country_iso2)).filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []).map((p) => p.name), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
+  const shown = comps.filter((c) => !q || [c.name, c.city, country(c.country_iso2), ...(c.entrants || []).map((p) => p.name), ...c.rounds.flatMap((r) => (r.rows || []).map((x) => x.name))].join(' ').toLowerCase().includes(q));
   $('comps').innerHTML = shown.map((c) => {
     const first = c.rounds[0];
     const state = !first ? (c.unknown ? 'loading start time…' : 'time not published')
@@ -390,14 +417,20 @@ document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click
   document.querySelectorAll('[data-tab]').forEach((o) => o.setAttribute('aria-pressed', o === b));
   $('board-tab').hidden = b.dataset.tab !== 'board';
   $('record-tab').hidden = b.dataset.tab !== 'records';
+  $('me-tab').hidden = b.dataset.tab !== 'me';
 }));
-document.querySelectorAll('[data-group]').forEach((b) => b.addEventListener('click', () => {
-  document.querySelectorAll('[data-group]').forEach((o) => o.setAttribute('aria-pressed', o === b));
-  recordTab = b.dataset.group;
-  render();
-}));
+$('me').addEventListener('input', () => {
+  try { localStorage.setItem('fto-me', $('me').value); } catch {}
+  $('mine').innerHTML = mineHtml();
+});
+$('mine').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-me]');
+  if (!button) return;
+  $('me').value = button.dataset.me;
+  $('me').dispatchEvent(new Event('input'));
+});
+try { $('me').value = localStorage.getItem('fto-me') || ''; } catch {}
 $('gender').addEventListener('change', () => { shownRows = 20; render(); });
-$('region').addEventListener('change', () => { shownRows = 20; render(); });
 $('boards').addEventListener('click', (e) => {
   if (!e.target.classList.contains('more')) return;
   shownRows += 50;
