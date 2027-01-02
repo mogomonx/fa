@@ -13,6 +13,7 @@
 .cp form{display:flex;gap:.5rem}
 .cp input,.cp form button{padding:.65rem .8rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border);border-radius:8px}
 .cp input{flex:1;min-width:0}
+.cp select{max-width:100%;padding:.4rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border)}
 .cp small{color:var(--text-dim)}
 #matches{list-style:none;padding:0}
 #matches li{padding:.7rem .9rem;margin:.5rem 0;background:var(--panel);border:1px solid var(--panel-border);border-radius:8px}
@@ -29,8 +30,13 @@
   <ul id="matches"></ul>
   <section id="boards" hidden>
     <div class="subtabs" id="board-tabs">
-      <button type="button" class="subtab-btn active" data-board="sor">Sum of Ranks</button>
+      <button type="button" class="subtab-btn active" data-board="records">Records</button>
+      <button type="button" class="subtab-btn" data-board="rankings">Rankings</button>
+      <button type="button" class="subtab-btn" data-board="sor">Sum of Ranks</button>
       <button type="button" class="subtab-btn" data-board="kinch">Kinch Rank</button>
+      <button type="button" class="subtab-btn" data-board="medals">Top 3s</button>
+      <button type="button" class="subtab-btn" data-board="h2h">Head-to-Head</button>
+      <button type="button" class="subtab-btn" data-board="improved">Most Improved</button>
     </div>
     <div class="panel-controls">
       <div class="toggle" id="type-toggle">
