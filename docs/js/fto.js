@@ -4,6 +4,9 @@ import { flagEmoji } from './format.js';
 
 const WCA = 'https://www.worldcubeassociation.org/api';
 const OLD = 'https://live.worldcubeassociation.org/api';
+const CUBING = 'https://api.cubing.com/competitions';
+// Competitions in China are run on cubing.com; the WCA lists that page as their website.
+const cubingSlug = (c) => /^https?:\/\/(?:www\.)?cubing\.com\/competition\/([A-Za-z0-9_-]+)/.exec(c.website || '')?.[1];
 const DAYS = ['2027-01-02', '2027-01-03'];
 const POLL_MS = 90000;
 const HOUR = 3600000;
@@ -31,6 +34,71 @@ const continentOf = new Map(); // iso2 -> continent name
 const flag = (iso) => (iso && !iso.startsWith('X') ? `${flagEmoji(iso)} ` : '');
 // The filter's value is "", a continent name or a two-letter country code.
 const inFilter = (iso) => { const f = $('region').value; return !f || (f.length === 2 ? iso === f : continentOf.get(iso) === f); };
+
+// Gender comes from public WCA data: a lookup by WCA ID, or the competition's list for first-timers.
+const genders = new Map(); // WCA ID, or "competition|name", -> "m", "f" or "o"
+const genderLists = new Set(); // competitions whose list has been read
+const isId = (key) => /^\d{4}[A-Z]{4}\d{2}$/.test(key);
+const genderOf = (c, x) => genders.get(x.key) || genders.get(`${c.id}|${x.name}`);
+try { for (const [k, v] of JSON.parse(localStorage.getItem('fto-genders')) || []) genders.set(k, v); } catch {}
+
+async function loadGenders() {
+  const ids = new Set();
+  const lists = new Set();
+  for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
+    if (genderOf(c, x)) continue;
+    if (isId(x.key)) ids.add(x.key);
+    else if (!genderLists.has(c.id)) lists.add(c.id);
+  }
+  const wanted = [...ids];
+  const batches = Array.from({ length: Math.ceil(wanted.length / 100) }, (_, i) => wanted.slice(i * 100, i * 100 + 100));
+  await pool(batches, 2, async (batch) => {
+    try {
+      for (const { person } of await json(`${WCA}/v0/persons?wca_ids=${batch.join(',')}&per_page=100`)) genders.set(person.wca_id, person.gender);
+    } catch {}
+  });
+  await pool([...lists], 2, async (id) => {
+    try {
+      const w = await json(`${WCA}/v0/competitions/${id}/wcif/public`);
+      for (const p of w.persons || []) if (p.gender) genders.set(p.wcaId || `${id}|${p.name}`, p.gender);
+      genderLists.add(id);
+    } catch {}
+  });
+  try { localStorage.setItem('fto-genders', JSON.stringify([...genders].filter(([k]) => isId(k)))); } catch {}
+}
+
+// Best female result of the weekend for the world, each continent and each country.
+let femaleBest = new Map();
+function findFemaleRecords() {
+  femaleBest = new Map();
+  for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
+    if (genderOf(c, x) !== 'f') continue;
+    for (const field of ['best', 'average']) {
+      if (!(x[field] > 0)) continue;
+      for (const area of ['World', continentOf.get(x.iso), x.iso]) {
+        const key = `${field}|${area}`;
+        if (area && !(femaleBest.get(key)?.value < x[field])) femaleBest.set(key, { value: x[field], x, comp: c.name });
+      }
+    }
+  }
+}
+
+// The widest female record this result holds, as a small label.
+function femaleTag(c, x, field) {
+  if (genderOf(c, x) !== 'f' || !(x[field] > 0)) return '';
+  const area = ['World', continentOf.get(x.iso), x.iso].find((a) => a && femaleBest.get(`${field}|${a}`)?.value === x[field]);
+  if (!area) return '';
+  return ` <small class="live">Female ${area === 'World' ? 'WR' : area === x.iso ? 'NR' : `${esc(area)} record`}</small>`;
+}
+
+function femaleRecordsHtml() {
+  const f = $('region').value;
+  const areas = f ? [f] : ['World', ...new Set(continentOf.values())].sort((a, b) => (b === 'World') - (a === 'World') || a.localeCompare(b));
+  const cell = (rec) => (rec ? `<b>${time(rec.value)}</b><br><small>${flag(rec.x.iso)}${esc(rec.x.name)}</small>` : '');
+  const body = areas.map((a) => [a, femaleBest.get(`best|${a}`), femaleBest.get(`average|${a}`)]).filter(([, s, v]) => s || v)
+    .map(([a, s, v]) => `<tr><td>${esc(a.length === 2 ? country(a) : a)}</td><td>${cell(s)}</td><td>${cell(v)}</td></tr>`).join('');
+  return body ? `<table><tr><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No female results yet.</small>';
+}
 
 async function loadContinents() {
   try {
@@ -134,6 +202,15 @@ async function newResults(c, r) {
   return rows;
 }
 
+async function cubingResults(c, r) {
+  const data = await json(`${CUBING}/${cubingSlug(c)}/live/results/fto/${r.n}`);
+  r.complete = data.round?.status === 'finished';
+  return (data.results || []).map((x) => {
+    const p = x.competitor || {};
+    return { at: Date.parse(x.enteredAt) || r.start, key: p.wcaId || `${c.id}:${x.registrationId}`, name: p.name || p.localName || '?', iso: p.regionIso2, best: x.best, average: x.average, pos: x.position, solves: x.attempts || [] };
+  });
+}
+
 async function oldResults(c, r) {
   if (!oldIds) {
     const d = await gql('{ competitions(from:"2026-12-28", limit:600) { id wcaId } }');
@@ -150,17 +227,19 @@ async function oldResults(c, r) {
 }
 
 // Rounds that have started (15 minutes' grace) and may still change. A finished round is read once more, then left alone.
-const due = () => comps.flatMap((c) => (c.scoretaking_software === 'external' ? [] : c.rounds.filter((r) => !r.done && Date.now() > r.start - HOUR / 4).map((r) => [c, r])));
+const due = () => comps.flatMap((c) => (c.scoretaking_software === 'external' && !cubingSlug(c) ? [] : c.rounds.filter((r) => !r.done && Date.now() > r.start - HOUR / 4).map((r) => [c, r])));
 
 async function poll() {
   const list = due();
   let failed = 0;
   await pool(list, 3, async ([c, r]) => {
     try {
-      r.rows = (await (c.scoretaking_software === 'internal' ? newResults(c, r) : oldResults(c, r))).filter((x) => x.solves.length);
+      r.rows = (await (cubingSlug(c) ? cubingResults(c, r) : c.scoretaking_software === 'internal' ? newResults(c, r) : oldResults(c, r))).filter((x) => x.solves.length);
       r.done = (r.complete && Date.now() > r.end + HOUR / 2) || Date.now() > r.end + 4 * HOUR;
     } catch { failed++; }
   });
+  render();
+  await loadGenders();
   render();
   if (list.length) $('status').textContent = `Results updated ${new Date().toLocaleTimeString()}${failed ? ` · ${failed} round(s) could not be read` : ''}`;
 }
@@ -192,14 +271,15 @@ function board(title, field) {
   const counted = [];
   for (const c of comps) for (const r of c.rounds) for (const x of r.rows || []) {
     if (!(x[field] > 0 && inFilter(x.iso))) continue;
+    if ($('gender').value && genderOf(c, x) !== $('gender').value) continue;
     counted.push(x);
-    if (!(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name });
+    if (!(best.get(x.key)?.[field] <= x[field])) best.set(x.key, { ...x, comp: c.name, at_comp: c });
   }
   const all = [...best.values()].sort(byResult(field));
   const top = all.slice(0, shownRows);
   const peaks = peakPlaces(counted, field);
   const peakNote = (x) => (peaks.get(x.key) < all.findIndex((y) => y[field] === x[field]) + 1 ? `<br><small>best #${peaks.get(x.key)}</small>` : '');
-  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b>${peakNote(x)}</td></tr>`).join('');
+  const body = top.map((x, i) => `<tr><td>${i + 1}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${esc(x.comp)}</small></td><td><b>${time(x[field])}</b>${femaleTag(x.at_comp, x, field)}${peakNote(x)}</td></tr>`).join('');
   return `<div><h3>${title}</h3>${top.length ? `<table>${body}</table>` : '<small>No results yet.</small>'}${all.length > top.length ? `<p><button type="button" class="more">Show more (${all.length - top.length} left)</button></p>` : ''}</div>`;
 }
 
@@ -227,14 +307,16 @@ function entrantsHtml(c) {
   return `<h4>Registered for FTO (${list.length})</h4><p>${list.map((p) => `${flag(p.iso)}${esc(p.name)}`).join(' · ')}</p>`;
 }
 
-function roundHtml(r) {
+function roundHtml(c, r) {
   const rows = [...(r.rows || [])].sort((a, b) => (a.pos || 1e9) - (b.pos || 1e9));
-  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}</td><td><b>${time(x.average)}</b></td></tr>`).join('');
+  const body = rows.map((x) => `<tr><td>${x.pos || ''}</td><td>${flag(x.iso)}${esc(x.name)}<br><small>${x.solves.map(time).join(' · ')}</small></td><td>${time(x.best)}${femaleTag(c, x, 'best')}</td><td><b>${time(x.average)}</b>${femaleTag(c, x, 'average')}</td></tr>`).join('');
   return `<h4>Round ${r.n} <small>${r.start ? clock(r.start) : ''}</small></h4>${rows.length ? `<table><tr><td></td><td></td><td><small>Single</small></td><td><small>Average</small></td></tr>${body}</table>` : '<small>No results yet.</small>'}`;
 }
 
 function render() {
   fillRegions();
+  findFemaleRecords();
+  $('female').innerHTML = femaleRecordsHtml();
   $('boards').innerHTML = board('Single', 'best') + board('Average', 'average');
   const q = $('search').value.trim().toLowerCase();
   const now = Date.now();
@@ -245,9 +327,9 @@ function render() {
       : c.rounds.some((r) => now >= r.start && now <= r.end) ? '<span class="live">● Live now</span>'
       : now > c.rounds.at(-1).end ? 'Finished' : `${clock(c.rounds.find((r) => r.start > now).start)}`;
     const cubing = /^https?:\/\/(www\.)?cubing\.com\//.test(c.website || '') ? c.website : null;
-    const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Live results and competitors on cubing.com</a></p>`
+    const note = cubing ? `<p><a href="${esc(cubing)}" target="_blank" rel="noopener">Also on cubing.com</a></p>`
       : c.scoretaking_software === 'external' ? '<p><small>This competition does not publish live results here.</small></p>' : '';
-    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map(roundHtml).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a> · <a href="comp.html?id=${esc(c.id)}">Sum of Ranks and Kinch</a></p></details>`;
+    return `<details data-id="${esc(c.id)}"${open.has(c.id) ? ' open' : ''}><summary>${flag(c.country_iso2)}<b>${esc(c.name)}</b> · ${state}<br><small>${esc([c.city, country(c.country_iso2)].filter(Boolean).join(', '))}</small></summary>${note}${c.rounds.map((r) => roundHtml(c, r)).join('')}${entrantsHtml(c)}<p><a href="https://www.worldcubeassociation.org/competitions/${esc(c.id)}" target="_blank" rel="noopener">Competition page</a> · <a href="comp.html?id=${esc(c.id)}">Sum of Ranks and Kinch</a></p></details>`;
   }).join('') || '<p><small>Nothing matches.</small></p>';
 }
 
@@ -268,6 +350,7 @@ $('comps').addEventListener('toggle', (e) => {
   if (c) loadEntrants(c);
 }, true);
 $('search').addEventListener('input', render);
+$('gender').addEventListener('change', () => { shownRows = 20; render(); });
 $('region').addEventListener('change', () => { shownRows = 20; render(); });
 $('boards').addEventListener('click', (e) => {
   if (!e.target.classList.contains('more')) return;
