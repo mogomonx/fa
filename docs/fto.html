@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://www.worldcubeassociation.org https://live.worldcubeassociation.org; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://www.worldcubeassociation.org https://live.worldcubeassociation.org https://api.cubing.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <title>FTO weekend · Tile</title>
@@ -31,9 +31,12 @@ small{color:var(--text-dim)}
   <div id="count">…</div>
   <p class="sub" id="when">Loading competitions…</p>
   <p class="sub"><small id="status"></small></p>
-  <p><label>Show <select id="region"><option value="">Everywhere</option></select></label><br><small>The leaderboard filters by competitor, the list below by competition.</small></p>
+  <p><label>Show <select id="region"><option value="">Everywhere</option></select></label>
+  <label>for <select id="gender"><option value="">everyone</option><option value="f">female</option><option value="m">male</option><option value="o">other</option></select></label><br><small>The leaderboard filters by competitor, the list below by competition.</small></p>
   <h2>Leaderboard <small>all competitions</small></h2>
   <div class="boards" id="boards"></div>
+  <h2>Female records <small>this weekend</small></h2>
+  <div id="female"></div>
   <h2>Competitions <small>2–3 January, times are yours</small></h2>
   <input id="search" type="search" placeholder="Search competition, city, country or competitor">
   <div id="comps"></div>
