@@ -4,6 +4,7 @@ import { showPanel, populateEventSelect, renderTable, downloadCsv } from '../ui.
 import { individualColumns } from './events.js';
 import { liveMark } from '../live-overlay.js';
 import { eventIcon } from '../icons.js';
+import { hasStates, findState, statePlaces, mountBestRanks } from '../state-ranks.js';
 import { renderNameSettings } from '../name-settings.js';
 import { upcomingProfileHtml } from './upcoming.js';
 import { PROFILE_DATA, hasData, ensureData } from '../data.js';
@@ -112,7 +113,8 @@ function rankLabel() {
 
 // NR | CR | WR | group rank | SINGLE || AVERAGE | group rank | WR | CR | NR
 // A personal profile has no group, so the "group rank" columns are left out.
-export function recordsTableHtml(wcaId, personal) {
+// state: { code, places } adds an SR column (profiles of people from a country with states).
+export function recordsTableHtml(wcaId, personal, liveRanks = null, state = null) {
   const rows = store.rankings.events
     .map((event) => {
       const s = (event.single || []).find((r) => r.wcaId === wcaId);
@@ -123,13 +125,15 @@ export function recordsTableHtml(wcaId, personal) {
 
   const body = rows
     .map(({ event, s, a }) => {
-      const sr = s?.officialRanks || {};
-      const ar = a?.officialRanks || {};
+      const sr = liveRanks?.get(`${event.id}|single`) || s?.officialRanks || {};
+      const ar = liveRanks?.get(`${event.id}|average`) || a?.officialRanks || {};
+      const sr1 = state ? `<td class="dim">${num(state.places.get(`${event.id}|single`))}</td>` : '';
+      const sr2 = state ? `<td class="dim">${num(state.places.get(`${event.id}|average`))}</td>` : '';
       return `
       <tr>
         <td class="icon-cell">${eventIcon(event.id, event.name)}</td>
         <td class="event-name-cell">${esc(event.name)}</td>
-        <td class="dim">${num(sr.country)}</td>
+        ${sr1}<td class="dim">${num(sr.country)}</td>
         <td class="dim">${num(sr.continent)}</td>
         <td class="dim">${num(sr.world)}</td>
         ${personal ? '' : `<td>${s ? `#${s.rank}` : '—'}</td>`}
@@ -138,13 +142,14 @@ export function recordsTableHtml(wcaId, personal) {
         ${personal ? '' : `<td>${a ? `#${a.rank}` : '—'}</td>`}
         <td class="dim">${num(ar.world)}</td>
         <td class="dim">${num(ar.continent)}</td>
-        <td class="dim">${num(ar.country)}</td>
+        <td class="dim">${num(ar.country)}</td>${sr2}
       </tr>`;
     })
     .join('');
 
-  const span = personal ? 4 : 5;
-  const cols = personal ? 10 : 12;
+  const span = (personal ? 4 : 5) + (state ? 1 : 0);
+  const cols = (personal ? 10 : 12) + (state ? 2 : 0);
+  const srHead = state ? `<th title="${state.code} state rank">SR</th>` : '';
   return `
     <div class="table-wrap">
       <table class="records-table">
@@ -152,13 +157,72 @@ export function recordsTableHtml(wcaId, personal) {
           <tr><th colspan="2"></th><th class="grp" colspan="${span}">Single</th><th class="grp grp-avg" colspan="${span}">Average</th></tr>
           <tr>
             <th class="icon-cell"></th><th class="event-name-cell">Event</th>
-            <th>NR</th><th>CR</th><th>WR</th>${personal ? '' : `<th>${rankLabel()}</th>`}<th class="split-l">Result</th>
-            <th class="split-r">Result</th>${personal ? '' : `<th>${rankLabel()}</th>`}<th>WR</th><th>CR</th><th>NR</th>
+            ${srHead}<th>NR</th><th>CR</th><th>WR</th>${personal ? '' : `<th>${rankLabel()}</th>`}<th class="split-l">Result</th>
+            <th class="split-r">Result</th>${personal ? '' : `<th>${rankLabel()}</th>`}<th>WR</th><th>CR</th><th>NR</th>${srHead}
           </tr>
         </thead>
         <tbody>${body || `<tr><td colspan="${cols}" class="empty-note">No results yet.</td></tr>`}</tbody>
       </table>
     </div>`;
+}
+
+// Redraws the records table with SR (where the person's country has states) and live NR / CR / WR.
+export function showLiveRanks(wcaId, personal, container) {
+  const dated = store.timeTravelDate || store.timeFrame;
+  const rows = dated ? [] : store.liveRows || [];
+  const country = store.people.get(wcaId)?.countryIso2;
+  // State pages already show the state rank as their own column.
+  const wantState = !dated && store.listKind !== 'state' && hasStates(country);
+  if (!rows.length && !wantState) return;
+  const items = store.rankings.events.flatMap((event) =>
+    ['single', 'average'].flatMap((type) => {
+      const row = (event[type] || []).find((r) => r.wcaId === wcaId);
+      return row ? [{ eventId: event.id, type, value: row.value, ranks: row.officialRanks }] : [];
+    })
+  );
+  let ranks = null;
+  let mine = null;
+  const draw = () => {
+    const table = container.querySelector('.records-table')?.closest('.table-wrap');
+    if (table && wanted === wcaId) table.outerHTML = recordsTableHtml(wcaId, personal, ranks, mine);
+  };
+  if (rows.length) {
+    import('../live-ranks.js')
+      .then((m) => m.liveRanks({ wcaId, country, rows, items }))
+      .then((result) => {
+        ranks = result;
+        draw();
+      })
+      .catch((err) => console.warn('Live ranks unavailable:', err));
+  }
+  if (wantState) {
+    findState(wcaId, country)
+      .then((s) => {
+        if (!s) return;
+        mine = { code: s.code, places: statePlaces(s, wcaId, items, rows) };
+        draw();
+      })
+      .catch((err) => console.warn('State ranks unavailable:', err));
+  }
+}
+
+// The Best ranks pane; it loads nothing until its tab is opened.
+export function setupBestRanks(wcaId, container) {
+  const country = store.people.get(wcaId)?.countryIso2 || pageCountry();
+  const pane = container.querySelector('#profile-pane-best');
+  const events = store.rankings.events.filter((e) => (e.single || []).some((r) => r.wcaId === wcaId));
+  if (!country) {
+    pane.innerHTML = '<p class="empty-note">Best ranks aren\'t available: no country is recorded for this person.</p>';
+    return;
+  }
+  mountBestRanks(pane, wcaId, country, events);
+  container.querySelector('[data-ptab="best"]').addEventListener('click', () => pane.draw?.(), { once: true });
+}
+
+// Draws the open profile again after live results arrive.
+export function redrawProfile() {
+  const open = document.getElementById('tab-profile')?.classList.contains('active');
+  if (open && wanted && document.querySelector('#profile-content .records-table')) showProfile(wanted);
 }
 
 // Stat boxes for a personal profile (nothing group-related).
@@ -249,6 +313,7 @@ function renderProfile(wcaId) {
     <div class="subtabs" id="profile-tabs" style="margin-top:1.5rem;">
       <button type="button" class="subtab-btn active" data-ptab="results">Full results</button>
       ${personal ? '<button type="button" class="subtab-btn" data-ptab="ranks">Results rankings</button>' : ''}
+      <button type="button" class="subtab-btn" data-ptab="best">Best ranks</button>
       <button type="button" class="subtab-btn" data-ptab="ages">PR age</button>
       <button type="button" class="subtab-btn" data-ptab="rolling">Rolling averages</button>
       <button type="button" class="subtab-btn" data-ptab="upcoming">Upcoming competitions</button>
@@ -257,6 +322,8 @@ function renderProfile(wcaId) {
     <div class="profile-pane" id="profile-pane-results">${resultsPaneHtml}</div>
 
     ${personal ? `<div class="profile-pane" id="profile-pane-ranks" hidden>${rankPaneHtml}</div>` : ''}
+
+    <div class="profile-pane" id="profile-pane-best" hidden></div>
 
     <div class="profile-pane" id="profile-pane-ages" hidden>
       <p class="board-note">Their own current personal bests, oldest first.</p>
@@ -316,6 +383,9 @@ function renderProfile(wcaId) {
   }
 
   if (rankEvents.length) setupProfileRankings(rankEvents);
+
+  showLiveRanks(wcaId, personal, container);
+  setupBestRanks(wcaId, container);
 
   // Personal profiles end with the display-name settings (and "Remove my profile").
   if (personal) renderNameSettings(container, store.personalListId);
