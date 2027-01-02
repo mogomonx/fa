@@ -122,8 +122,7 @@ export async function renderCountryProfile(wcaId, country, stillWanted) {
     </div>
   `;
 
-  showLiveRanks(wcaId, true, container);
-  setupBestRanks(wcaId, container);
+  setupBestRanks(wcaId, container, showLiveRanks(wcaId, true, container));
 
   const tabButtons = container.querySelectorAll('#profile-tabs .subtab-btn');
   tabButtons.forEach((btn) => {
