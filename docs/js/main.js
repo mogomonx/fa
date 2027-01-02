@@ -8,6 +8,7 @@ import { tidyRounds } from './format.js';
 import { renderFarCounts, renderAge, renderStreaks, renderUpcoming, renderConsistency, renderPrCounting, prCountEvents } from './tabs/misc.js';
 import { renderPodiums, renderSubX, renderAttendance, renderWhatIf } from './tabs/more-stats.js';
 import { setupStatsList } from './tabs/stats-list.js';
+import { renderBestRanks } from './tabs/best-ranks.js';
 import { renderMembers } from './tabs/members.js';
 import { setupNameLinkDelegation } from './tabs/profile.js';
 import { populateCompareSelects, renderHeadToHead, renderNemesis } from './tabs/compare.js';
@@ -406,6 +407,20 @@ const RENDER = {
   },
   history: withCountrySnapshots(renderHistory, 'historical-records-table'),
   h2h: renderHeadToHead,
+  bestranks: () => {
+    if (store.listKind !== 'country' || store.rolling) {
+      renderBestRanks();
+      return;
+    }
+    const container = document.getElementById('bestranks-table');
+    container.innerHTML = '<p class="empty-note">Loading every result for this country (a few seconds the first time)…</p>';
+    ensureCountryEntries()
+      .then(() => renderBestRanks())
+      .catch((err) => {
+        console.error('Could not load the results for Best Ranks:', err);
+        container.innerHTML = '<p class="empty-note">Could not load the results. Try reloading.</p>';
+      });
+  },
   nemesis: renderNemesis, // draws both Nemesis and Chasing
   podiums: renderPodiums,
   subx: renderSubX,
@@ -443,6 +458,7 @@ const NEEDS = {
   prcount: ['fullResults'],
   podiums: ['fullResults'],
   subx: ['fullResults'],
+  bestranks: ['fullResults'],
   attendance: ['fullResults'],
   h2h: ['fullRankings'],
   nemesis: ['fullRankings'],
@@ -485,6 +501,7 @@ const LAZY = {
   'subtab-chasing': ['nemesis'],
   'subtab-podiums': ['podiums'],
   'subtab-subx': ['subx'],
+  'subtab-bestranks': ['bestranks'],
   'subtab-attendance': ['attendance'],
   'subtab-whatif': ['whatif'],
   'subtab-prwhatif': ['prwhatif'],
@@ -639,7 +656,7 @@ async function loadFile(key) {
 }
 
 // State, country and personal pages: added after the first draw, so the page is not held up.
-async function addLiveResults(country) {
+async function addLiveResults(countries, official = null, botRows = []) {
   const dateView = () => Boolean(store.timeTravelDate || store.timeFrame);
   const line = document.getElementById('updated-at');
   const before = line.textContent;
@@ -647,16 +664,22 @@ async function addLiveResults(country) {
   try {
     say('loading…');
     const live = await import('./live-au.js');
-    const rows = await live.liveRows(country);
+    const rows = await live.liveFor(countries);
     if (dateView()) return say('off in date views');
-    if (store.listKind !== 'country') await addLiveHistory(country); // country pages add theirs when loaded
+    if (store.listKind !== 'country') await addLiveHistory(countries); // country pages add theirs when loaded
     await ensureData(['fullRankings']); // places are only right with everyone loaded
-    const next = rows.length ? await live.overlayLive(store.live.rankings, rows) : null;
-    if (!next) return say(`${live.report}, no changes`);
+    // Group lists start again from the official file, so bot and live results are marked together.
+    const all = botRows.concat(rows);
+    const next = all.length ? await live.overlayLive(official || store.live.rankings, all) : null;
+    store.liveRows = all; // profiles use these for NR / CR / WR, which others can change
+    if (!next) {
+      (await import('./tabs/profile.js')).redrawProfile();
+      return say(`${live.report}, no changes`);
+    }
     store.rankings = next;
     store.live.rankings = next;
     refreshAll();
-    if (store.personal) enterPersonalMode(); // draw the open profile again
+    (await import('./tabs/profile.js')).redrawProfile();
     say(`${live.report}, rankings updated`);
   } catch (err) {
     console.warn('Live results unavailable:', err);
@@ -665,11 +688,11 @@ async function addLiveResults(country) {
 }
 
 // Adds live results to the results history and works the Misc tables out again.
-async function addLiveHistory(country) {
+async function addLiveHistory(countries) {
   const dateView = () => Boolean(store.timeTravelDate || store.timeFrame);
   try {
     const au = await import('./live-au.js');
-    await au.liveRows(country);
+    await au.liveFor(countries);
     const mine = new Set((store.live.rankings?.people || []).map((p) => p.wcaId));
     if (!au.entries.some((e) => mine.has(e.wcaId))) return;
     // One at a time: a list that lacks one of these files still gets the others.
@@ -685,6 +708,11 @@ async function addLiveHistory(country) {
     const dated = all.filter((e) => e.date);
     const snapshot = m.buildPeopleSnapshot(events, people, dated);
     store.fullResults = { entries: all };
+    // The built rolling-averages file is official only, so work the tables out from the results.
+    store.rolling = makeLazyRolling(() => store.fullResults.entries, people, events);
+    markLoaded(['rolling']);
+    rendered.delete('rolling');
+    populateRollingSelects();
     if (store.historical) store.historical = store.live.historical = m.computeHistoricalSnapshot(events, dated, snapshot, null);
     if (store.streaks) {
       // The round-by-round Event Streaks are not rebuilt; they keep their official figures.
@@ -693,7 +721,7 @@ async function addLiveHistory(country) {
     }
     if (store.individual) store.individual = store.live.individual = m.computeIndividualSnapshot(events, dated, snapshot);
     refreshAll();
-    if (store.personal) enterPersonalMode();
+    (await import('./tabs/profile.js')).redrawProfile();
   } catch (err) {
     console.warn('Live results unavailable for Misc:', err);
   }
@@ -754,10 +782,13 @@ async function loadData() {
   applyOwnName(recentActivity);
   mark('own name applied');
 
+  const officialRankings = rankings;
+  let botRows = [];
+
   // Groups: lay this weekend's unverified WCA Live PRs over the official rankings.
   if (store.listKind === 'group') {
     const live = await import('./live-overlay.js').catch(() => null);
-    if (live) ({ rankings, recentActivity, patchIndividual = null } = await live.applyLiveResults(source, { rankings, recentActivity }));
+    if (live) ({ rankings, recentActivity, patchIndividual = null, rows: botRows = [] } = await live.applyLiveResults(source, { rankings, recentActivity }));
     mark('live results');
   }
 
@@ -825,10 +856,14 @@ async function loadData() {
   if (store.personal) enterPersonalMode();
 
   const liveCountry = isState ? (LIST_ID.toLowerCase().startsWith('state-nz') ? 'NZ' : 'AU') : source.list?.country;
-  if ((isState || isCountry) && liveCountry) addLiveResults(liveCountry);
+  if ((isState || isCountry) && liveCountry) addLiveResults([liveCountry]);
   // A personal profile follows the live results of that person's own country.
-  else if (store.personal) addLiveResults(store.rankings.people?.[0]?.countryIso2 || 'AU');
-  else if (!isState && !isCountry) addLiveHistory('AU'); // group lists: Misc only, their rankings have their own overlay
+  else if (store.personal) addLiveResults([store.rankings.people?.[0]?.countryIso2 || 'AU']);
+  else if (!isState && !isCountry) {
+    // Group lists: read the countries live results are supported for, where the list has members.
+    const countries = ['AU', 'NZ'].filter((c) => (officialRankings.people || []).some((p) => p.countryIso2 === c));
+    if (countries.length) addLiveResults(countries, officialRankings, botRows);
+  }
 
   // List lifecycle: tell the database an owner/member opened this list (once a day per browser).
   import('./list-activity.js').then((m) => m.recordListOpen(source)).catch(() => {});
