@@ -69,7 +69,7 @@ function draw() {
       const p = people.get(id);
       return `${p.countryIso2 ? flagEmoji(p.countryIso2) : ''} <a class="name-link" href="https://www.worldcubeassociation.org/persons/${esc(id)}" target="_blank" rel="noopener">${esc(p.name)}</a>`;
     };
-    $('board').innerHTML = EXTRAS[view.board](built, who, view.board === 'h2h' ? people : view.type);
+    $('board').innerHTML = EXTRAS[view.board](built, who, view.board === 'h2h' ? people : view.board === 'results' ? compRows : view.type);
     return;
   }
   const kinch = view.board === 'kinch';
@@ -102,6 +102,7 @@ bindToggle('view-toggle', 'view');
 
 // The side menu picks a section; sections with more than one board get subtabs.
 const SECTIONS = {
+  results: [['results', 'Results']],
   records: [['records', 'Records']],
   rankings: [['rankings', 'Rankings']],
   allround: [['sor', 'Sum of Ranks'], ['kinch', 'Kinch Rank']],
@@ -125,14 +126,38 @@ const menu = (open) => {
 };
 $('menu-toggle').addEventListener('click', () => menu(!document.body.classList.contains('menu-open')));
 $('menu-backdrop').addEventListener('click', () => menu(false));
-document.querySelectorAll('[data-section]').forEach((item) => item.addEventListener('click', () => {
-  document.querySelectorAll('[data-section]').forEach((x) => x.classList.toggle('active', x === item));
+
+// The section is kept in the address, so a refresh stays where you were.
+function go(section) {
   menu(false);
   if (!built) return;
-  subtabs(item.dataset.section);
-  draw();
+  if (section !== 'home' && !SECTIONS[section]) section = 'home';
+  document.querySelectorAll('.menu-item[data-section]').forEach((x) => x.classList.toggle('active', x.dataset.section === section));
+  history.replaceState(null, '', `#${section}`);
+  $('home').hidden = section !== 'home';
+  $('boards').hidden = section === 'home';
+  if (section !== 'home') {
+    subtabs(section);
+    draw();
+  }
+}
+document.querySelectorAll('[data-section]').forEach((item) => item.addEventListener('click', (e) => {
+  e.preventDefault();
+  go(item.dataset.section);
+  window.scrollTo(0, 0);
 }));
-subtabs('records');
+
+// Competitors in Kinch order, narrowed by the search box.
+function chips() {
+  const wanted = $('profile-search').value.trim().toLowerCase();
+  $('chips').innerHTML = built.kinch.overall.map((r) => people.get(r.wcaId))
+    .filter((p) => p.name.toLowerCase().includes(wanted))
+    .map((p) => (p.wcaId.startsWith('new:')
+      ? `<span class="member-chip">${esc(p.name)}</span>`
+      : `<a class="member-chip name-link" href="https://www.worldcubeassociation.org/persons/${esc(p.wcaId)}" target="_blank" rel="noopener">${esc(p.name)}</a>`))
+    .join('');
+}
+$('profile-search').addEventListener('input', chips);
 
 async function show(id) {
   $('form').hidden = true;
@@ -141,7 +166,7 @@ async function show(id) {
   $('title').textContent = comp.name;
 
   let rows = (await json(`${WCA}/${encodeURIComponent(id)}/results`)).map((r) => ({
-    wcaId: r.wca_id, name: r.name, iso: r.country_iso2, eventId: r.event_id, single: r.best, average: r.average,
+    wcaId: r.wca_id, name: r.name, iso: r.country_iso2, eventId: r.event_id, single: r.best, average: r.average, attempts: r.attempts, round: r.round_type_id, pos: r.pos,
   }));
   let note = 'Official results.';
   if (!rows.length) {
@@ -165,8 +190,8 @@ async function show(id) {
   built = computeRankings([...people.values()], activeEvents().filter((e) => held.has(e.id)));
 
   $('status').textContent = `${people.size} competitors, ${held.size} events. ${note}`;
-  $('boards').hidden = false;
-  draw();
+  chips();
+  go(location.hash.slice(1) || 'home');
 }
 
 const fail = (e) => { $('status').textContent = `Could not load (${e.message}). Reload to try again.`; };
