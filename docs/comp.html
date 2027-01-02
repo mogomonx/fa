@@ -23,21 +23,35 @@
   </button>
   <h1 id="title">Competition rankings</h1>
   <div class="header-actions">
-    <a class="header-btn" href="home.html" aria-label="Site home" title="Site home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></a>
+    <button type="button" class="header-btn" data-section="home" aria-label="Home" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></button>
   </div>
 </header>
 <div class="menu-backdrop" id="menu-backdrop"></div>
 <nav class="side-menu" id="side-menu" aria-label="Main menu">
-  <button type="button" class="menu-item active" data-section="records">Records</button>
+  <button type="button" class="menu-item active" data-section="home">Home</button>
+  <button type="button" class="menu-item" data-section="records">Records</button>
   <button type="button" class="menu-item" data-section="rankings">Rankings</button>
+  <button type="button" class="menu-item" data-section="results">Results</button>
   <button type="button" class="menu-item" data-section="allround">SoR &amp; Kinch</button>
   <button type="button" class="menu-item" data-section="misc">Misc</button>
+  <a class="menu-item" href="home.html">Site home</a>
   <a class="menu-item" href="comp.html">Another competition</a>
 </nav>
-<main>
+<main class="container">
   <p class="board-note" id="status">Rankings among one competition’s competitors. Just for fun.</p>
   <form id="form"><input id="q" type="search" placeholder="Competition name" required> <button class="csv-btn">Search</button></form>
   <ul id="matches"></ul>
+  <section id="home" hidden>
+    <div class="panel-controls"><input type="text" id="profile-search" placeholder="Find a competitor by name..." autocomplete="off"></div>
+    <div class="home-links" style="margin-bottom:1.5rem">
+      <a href="#records" class="home-link" data-section="records"><strong>Records</strong><span>The best single and average at this competition.</span></a>
+      <a href="#rankings" class="home-link" data-section="rankings"><strong>Rankings</strong><span>Every event, ranked by best result.</span></a>
+      <a href="#results" class="home-link" data-section="results"><strong>Results</strong><span>Round by round, with every solve.</span></a>
+      <a href="#allround" class="home-link" data-section="allround"><strong>All-Rounding (SoR &amp; Kinch)</strong><span>The two main allrounding stats.</span></a>
+      <a href="#misc" class="home-link" data-section="misc"><strong>Misc</strong><span>Most improved, top 3s and head-to-head.</span></a>
+    </div>
+    <div class="board"><h2>Competitors</h2><div class="member-chips" id="chips"></div></div>
+  </section>
   <section id="boards" hidden>
     <div class="subtabs" id="board-tabs"></div>
     <div class="panel-controls">
