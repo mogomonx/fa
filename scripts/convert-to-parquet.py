@@ -515,3 +515,13 @@ if os.path.exists(stale):
     os.remove(stale)
 
 print("Parquet conversion completed successfully.")
+
+# Best-ever ranks for profiles. An extra: a failure only means the file is not refreshed.
+import subprocess
+
+if subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "build-best-ranks.py")]).returncode:
+    print("  WARNING: best_ranks.parquet was not built.", file=sys.stderr)
+    for leftover in ("best_ranks.csv", "best_ranks.parquet"):
+        path = os.path.join(output_dir, leftover)
+        if os.path.exists(path):
+            os.remove(path)
