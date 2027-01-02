@@ -18,6 +18,7 @@
 .fto details{border:1px solid var(--panel-border);background:var(--panel);margin:.4rem 0;padding:.6rem .8rem}
 .fto summary{cursor:pointer}
 .fto select,.fto button{padding:.5rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border)}
+.fto button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:700}
 .fto input{width:100%;padding:.6rem;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--panel-border)}
 .live{color:var(--gold);font-weight:700}
 small{color:var(--text-dim)}
@@ -33,10 +34,16 @@ small{color:var(--text-dim)}
   <p class="sub"><small id="status"></small></p>
   <p><label>Show <select id="region"><option value="">Everywhere</option></select></label>
   <label>for <select id="gender"><option value="">everyone</option><option value="f">female</option><option value="m">male</option><option value="o">other</option></select></label><br><small>The leaderboard filters by competitor, the list below by competition.</small></p>
-  <h2>Leaderboard <small>all competitions</small></h2>
-  <div class="boards" id="boards"></div>
-  <h2>Female records <small>this weekend</small></h2>
-  <div id="female"></div>
+  <p><button type="button" data-tab="board" aria-pressed="true">Leaderboard</button> <button type="button" data-tab="records" aria-pressed="false">Records</button></p>
+  <div id="board-tab">
+    <h2>Leaderboard <small>all competitions</small></h2>
+    <div class="boards" id="boards"></div>
+  </div>
+  <div id="record-tab" hidden>
+    <h2>Records <small>this weekend</small></h2>
+    <p><button type="button" data-group="all" aria-pressed="true">Open</button> <button type="button" data-group="f" aria-pressed="false">Female</button> <button type="button" data-group="o" aria-pressed="false">Other</button></p>
+    <div id="records"></div>
+  </div>
   <h2>Competitions <small>2–3 January, times are yours</small></h2>
   <input id="search" type="search" placeholder="Search competition, city, country or competitor">
   <div id="comps"></div>
