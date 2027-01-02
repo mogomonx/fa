@@ -24,6 +24,17 @@ function liveBests(rows, eventId, type) {
 // country: the person's ISO2 code. Returns Map("event|type" -> { world, continent, country }).
 export async function liveRanks({ wcaId, country, rows, items }, query = queryParquet) {
   const out = new Map();
+  if (!SAFE_ID.test(wcaId)) return out;
+  // The person's own official places, for anything the page's file is missing.
+  const own = new Map();
+  const needed = items.filter((i) => !(i.ranks?.world > 0));
+  for (const kind of ['single', 'average']) {
+    if (!needed.some((i) => i.type === kind)) continue;
+    for (const r of await query(
+      `SELECT event_id, best, world_rank, continent_rank, country_rank FROM ranks_${kind}.parquet WHERE wca_id = '${wcaId}'`,
+    )) own.set(`${r.event_id}|${kind}`, r);
+  }
+  if (!country) country = (await query(`SELECT country_iso2 FROM persons.parquet WHERE wca_id = '${wcaId}'`))[0]?.country_iso2;
   const oceania = OCEANIA.includes(country);
   for (const { eventId, type, value, ranks } of items) {
     if (!SAFE_EVENT.test(eventId) || !/^[A-Z]{2}$/.test(country || '')) continue;
@@ -59,7 +70,9 @@ export async function liveRanks({ wcaId, country, rows, items }, query = queryPa
     };
 
     // The official rank this result would have.
-    let base = ranks;
+    let base = ranks?.world > 0 ? ranks : null;
+    const mine = own.get(`${eventId}|${type}`);
+    if (!base && mine && mine.best === value_) base = { world: mine.world_rank, continent: mine.continent_rank, country: mine.country_rank };
     if (!base) {
       const count = async (file, where) =>
         Number((await query(`SELECT count(*) AS n FROM ${file} WHERE event_id = '${eventId}' AND best < ${value_}${where}`))[0].n) + 1;
