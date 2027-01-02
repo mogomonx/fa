@@ -4,7 +4,7 @@ import { flagEmoji } from './format.js';
 
 const WCA = 'https://www.worldcubeassociation.org/api';
 const OLD = 'https://live.worldcubeassociation.org/api';
-const CUBING = 'https://cubing-relay.fawcastats.workers.dev/competitions'; // our relay to cubing.com
+const CUBING = 'https://cubing-relay-worker.fawcastats.workers.dev/competitions'; // our relay to cubing.com
 // Competitions in China are run on cubing.com; the WCA lists that page as their website.
 const cubingSlug = (c) => /^https?:\/\/(?:www\.)?cubing\.com\/competition\/([A-Za-z0-9_-]+)/.exec(c.website || '')?.[1];
 const DAYS = ['2027-01-02', '2027-01-03'];
